@@ -27,6 +27,8 @@ from datetime import datetime
 from langchain.tools import tool
 
 import config
+import gorev
+from arac_sonucu import basari, hata
 import izinler
 from araclar.ortak import (boyut_metni as _boyut_metni, boyut_metni as _boyut,
                            cakismasiz as _cakismasiz, klasor_boyutu as _klasor_boyutu)
@@ -444,7 +446,9 @@ def klasor_olustur(yol: str) -> str:
     try:
         var_mi = os.path.isdir(yol_t)
         os.makedirs(yol_t, exist_ok=True)
-        return f"Klasör zaten vardı: {yol_t}" if var_mi else f"Klasör oluşturuldu: {yol_t}"
+        if not os.path.isdir(yol_t):
+            return hata("Klasör oluşturma doğrulanamadı.")
+        return basari(f"Klasör {'zaten vardı' if var_mi else 'oluşturuldu'}: {yol_t}", "Hedef klasör mevcut.")
     except Exception as e:
         return f"Hata: {e}"
 
@@ -474,9 +478,16 @@ def dosya_yaz(yol: str, icerik: str, ekle: bool = False) -> str:
             return izinler.RED_MESAJI
     try:
         os.makedirs(os.path.dirname(yol_t), exist_ok=True)
-        with open(yol_t, "a" if (ekle and mevcut) else "w", encoding="utf-8") as f:
-            f.write(icerik or "")
-        return f"{'Eklendi' if ekle and mevcut else ('Güncellendi' if mevcut else 'Oluşturuldu')}: {yol_t} ({_boyut_metni(len(veri))})"
+        gorev.kontrol()
+        onceki_boyut = os.path.getsize(yol_t) if ekle and mevcut else 0
+        with open(yol_t, "ab" if (ekle and mevcut) else "wb") as f:
+            f.write(veri)
+        with open(yol_t, "rb") as f:
+            f.seek(onceki_boyut)
+            dogru = f.read() == veri
+        if not dogru or os.path.getsize(yol_t) != onceki_boyut + len(veri):
+            return hata("Dosyaya yazılan içerik doğrulanamadı; dosya kısmen değişmiş olabilir.")
+        return basari(f"Dosya {'güncellendi' if mevcut else 'oluşturuldu'}: {yol_t}", "Yazılan UTF-8 baytlar dosyadan tekrar okunarak karşılaştırıldı.")
     except Exception as e:
         return f"Hata: {e}"
 
@@ -486,6 +497,30 @@ def _hedef_yolu(kaynak: str, hedef: str) -> str:
     if os.path.isdir(hedef):
         hedef = os.path.join(hedef, os.path.basename(kaynak.rstrip("\\/")))
     return _cakismasiz(hedef)
+
+
+def _dosya_ozeti(yol):
+    h = hashlib.sha256()
+    with open(yol, "rb") as f:
+        for parca in iter(lambda: f.read(1024 * 1024), b""):
+            gorev.kontrol()
+            h.update(parca)
+    return h.hexdigest()
+
+
+def _icerik_ozeti(yol):
+    if not os.path.exists(yol):
+        raise FileNotFoundError(yol)
+    if os.path.isfile(yol):
+        return {".": _dosya_ozeti(yol)}
+    sonuc = {}
+    for kok, dizinler, dosyalar in os.walk(yol):
+        gorev.kontrol()
+        sonuc[os.path.relpath(kok, yol) + "/"] = "klasor"
+        for ad in dosyalar:
+            tam = os.path.join(kok, ad)
+            sonuc[os.path.relpath(tam, yol)] = _dosya_ozeti(tam)
+    return sonuc
 
 
 @tool
@@ -511,7 +546,9 @@ def dosya_kopyala(kaynak: str, hedef: str) -> str:
         else:
             os.makedirs(os.path.dirname(h_son), exist_ok=True)
             shutil.copy2(k, h_son)
-        return f"Kopyalandı: {h_son}"
+        if _icerik_ozeti(k) != _icerik_ozeti(h_son):
+            return hata(f"Kopya içerikleri eşleşmiyor: {h_son}; kısmi kopya kalmış olabilir.")
+        return basari(f"Kopyalandı: {h_son}", "Kaynak ve hedef SHA-256 içerik özetleri eşleşiyor.")
     except Exception as e:
         return f"Hata: Kopyalanamadı: {e}"
 
@@ -535,9 +572,13 @@ def dosya_tasi(kaynak: str, hedef: str) -> str:
     if not izinler.onay_iste("Taşınacak:", f"{k}\n→ {h_son}", seviye=2):
         return izinler.RED_MESAJI
     try:
+        onceki = _icerik_ozeti(k)
+        gorev.kontrol()
         os.makedirs(os.path.dirname(h_son), exist_ok=True)
         shutil.move(k, h_son)
-        return f"Taşındı: {h_son}"
+        if os.path.exists(k) or not os.path.exists(h_son) or onceki != _icerik_ozeti(h_son):
+            return hata(f"Taşıma doğrulanamadı: {h_son}; kaynak/hedefi kontrol edin.")
+        return basari(f"Taşındı: {h_son}", "Kaynak yok; hedef mevcut ve SHA-256 içerik özetleri aynı.")
     except Exception as e:
         return f"Hata: Taşınamadı: {e}"
 

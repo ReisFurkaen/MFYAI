@@ -1,5 +1,6 @@
 """
 MFY AI - Araç Seçici
+ESKİ UYGULAMA: Üretim çekirdeği bu modülü kullanmaz. Yeni seçim ajan_dongusu.py içindedir.
 Küçük modeller çok fazla araç görünce şaşırır. Bu modül mesajdaki kelimelere bakıp modele sadece
 ilgili araç gruplarını gösterir. Gruplar mesajla ne kadar örtüştüğüne göre PUANLANIR ve modele aynı anda
 en fazla MAKS_ARAC araç gösterilir.
@@ -197,10 +198,31 @@ def _eslesir(kural: str, mesaj_kelimeleri: list) -> bool:
     return kural in mesaj_kelimeleri
 
 
-def arac_sec(mesaj: str, tum_araclar: list) -> list:
+def baglamli_mesaj(mesaj: str, gecmis=None) -> str:
+    """Yalnızca göndermeli takip komutlarında son kullanıcı hedefini taşır.
+
+    Asistan çıktısı seçim kuralı değildir; oturumlar arasında durum tutulmaz.
+    """
+    kelimeler = _kelimeler(mesaj)
+    gonderme = {"onu", "bunu", "oraya", "orada", "aynisini", "onun", "bunun", "devam", "tekrar"}
+    if not gonderme.intersection(kelimeler):
+        return mesaj
+    oncekiler = [m.get("text", "") for m in (gecmis or [])[-10:]
+                 if not m.get("is_ai") and m.get("text")]
+    hedefler = []
+    for onceki in reversed(oncekiler):
+        hedefler.append(onceki[:1000])
+        if not gonderme.intersection(_kelimeler(onceki)):
+            break
+        if len(hedefler) >= 3:
+            break
+    return mesaj + ("\n" + "\n".join(reversed(hedefler)) if hedefler else "")
+
+
+def arac_sec(mesaj: str, tum_araclar: list, gecmis=None) -> list:
     """Mesaja uygun araç listesini döndürür."""
     global SON_GRUPLAR
-    kelimeler = _kelimeler(mesaj)
+    kelimeler = _kelimeler(baglamli_mesaj(mesaj, gecmis))
 
     puanlar = []
     for sira, (ad, grup) in enumerate(GRUPLAR.items()):
@@ -231,9 +253,9 @@ def arac_sec(mesaj: str, tum_araclar: list) -> list:
     return secilen
 
 
-def eylem_mesaji_mi(mesaj: str) -> bool:
+def eylem_mesaji_mi(mesaj: str, gecmis=None) -> bool:
     """Yan etkisiz kontrol: bu mesaj araç gerektiren bir işlem isteği gibi mi? (arayüz, sesli akış kararı için kullanır)"""
-    kelimeler = _kelimeler(mesaj)
+    kelimeler = _kelimeler(baglamli_mesaj(mesaj, gecmis))
     for ad, grup in GRUPLAR.items():
         if ad in EYLEM_GRUPLARI and any(_eslesir(k, kelimeler) for k in grup["kelimeler"]):
             return True

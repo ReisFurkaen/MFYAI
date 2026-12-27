@@ -32,6 +32,7 @@ def arac_dogrudan():
 
 def beyin_yukle():
     import beyin
+    beyin.baslat()
     adlar = [t.name for t in beyin.tools]
     print(f"      beyin.tools içinde {len(adlar)} araç var.")
     print("      uygulama_ac beyin'e bağlı mı:", "uygulama_ac" in adlar)
@@ -40,9 +41,8 @@ def beyin_yukle():
 
 
 def secici_testi(beyin):
-    import arac_secici
-    secilen = arac_secici.arac_sec(MESAJ, beyin.tools)
-    return secilen
+    # Bu tanılama yalnızca modelin native şema desteğini ölçer; üretim seçimi modeldedir.
+    return [t for t in beyin.tools if t.name == 'uygulama_ac']
 
 
 def model_dogrudan(beyin, secilen):

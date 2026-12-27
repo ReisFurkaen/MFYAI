@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "MFYAI Anywhere",
+  "description": "Seçimi MFYAI'a aktar. WhatsApp Web'de açık bireysel sohbeti süreli devret.",
+  "version": "1.0.0",
+  "permissions": ["contextMenus", "nativeMessaging", "activeTab", "scripting"],
+  "action": {"default_title": "MFYAI · Sohbeti devral / durdur"},
+  "background": {"service_worker": "arka.js"}
+}

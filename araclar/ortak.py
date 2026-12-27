@@ -5,6 +5,7 @@ araç dosyaları birbirini içe aktarmaz, ortak ihtiyaçlarını buradan alır.
 """
 import os
 import subprocess
+import gorev
 
 NOWINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -64,12 +65,15 @@ def coz(*parcalar) -> str:
 def calistir(arglar: list, zaman_asimi: int = 30, maks: int = 6000) -> str:
     """Komutu (liste olarak, kabuk kullanmadan) çalıştırır; stdout + stderr birleşik döner."""
     try:
-        s = subprocess.run(arglar, capture_output=True, timeout=zaman_asimi, creationflags=NOWINDOW)
+        s = gorev.sureci_calistir(arglar, capture_output=True, timeout=zaman_asimi, creationflags=NOWINDOW)
+    except gorev.GorevIptal:
+        raise
     except subprocess.TimeoutExpired:
         return f"Komut {zaman_asimi} saniyede bitmedi."
     except Exception as e:
         return f"Hata: {e}"
-    return (coz(s.stdout, s.stderr) or "(çıktı yok)")[:maks]
+    cikti = (coz(s.stdout, s.stderr) or "(çıktı yok)")[:maks]
+    return f"Hata: süreç çıkış kodu {s.returncode}\n{cikti}" if s.returncode else cikti
 
 
 def ps(betik: str, zaman_asimi: int = 30, maks: int = 6000) -> str:

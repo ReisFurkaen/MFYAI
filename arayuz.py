@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import webbrowser
+from datetime import datetime
 from string import Template
 
 from PySide6.QtCore import Qt, QTimer, Signal, Property, QPropertyAnimation
@@ -17,14 +18,22 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout,
     QHBoxLayout, QGridLayout, QListWidget, QListWidgetItem, QScrollArea, QStackedWidget,
     QTextEdit, QSlider, QMessageBox, QInputDialog, QMenu, QAbstractButton,
-    QAbstractItemView, QGraphicsOpacityEffect, QSizePolicy, QButtonGroup, QLineEdit, QComboBox,
+    QAbstractItemView, QGraphicsOpacityEffect, QSizePolicy, QButtonGroup, QLineEdit, QComboBox, QTabWidget,
 )
 
 import config
+import ui_bilesenleri as ui
+import cam_tema
+from ui_bilesenleri import HareketliDugme, ikon_ayarla, Marka, GorevKarti
+from kontrol_merkezi import GenelBakis, IsAkisi, Projeler, Gelistirme, Hatirlaticilar
+from otonom_panel import OtonomPanel
+from uzman_paneller import MasaustuPanel, AkisPanel, MuhendisPanel
+from uretim_panelleri import ZamanlamaPanel, GorselPanel
 from ai_servisi import AIServisi, dusunceyi_temizle
 from depolama import OturumDeposu, AyarDeposu
 from hafiza import profil, hassas_mi
-import arac_secici
+from hafiza_yasam import yasam
+import gorev
 from ses_yoneticisi import SesYoneticisi
 from ses_cikis import SES_ADLARI
 
@@ -35,9 +44,9 @@ EKRANDA_MAKS_MESAJ = 120     # Bir sohbet açılırken ekrana çizilecek en fazl
 ICERIK_GENISLIGI = 920       # Sohbet sütununun en fazla genişliği (px)
 
 ONERILER = [
-    "YouTube'da rahatlatıcı bir şarkı aç",
-    "Bilgisayarımın durumu nasıl?",
-    "Masaüstündeki klasörleri düzenle",
+    "Kendi kendini geliştir",
+    "Projeyi incele ve bir geliştirme planı çıkar",
+    "Bugünkü işlerimi düzenlememe yardım et",
     "Ekranıma bakıp ne yaptığımı anlat",
 ]
 
@@ -47,16 +56,16 @@ ONERILER = [
 TEMALAR = {
     "light": dict(
         bg="#f3f5fa", panel="#ffffff", kart="#ffffff", kart2="#eef1f8", sinir="#e1e5ef",
-        metin="#1a1f2c", soluk="#6a7387", vurgu="#2a7fff", vurgu_h="#1f6ed4", vurgu_metin="#ffffff",
-        kullanici="#2a7fff", kullanici_metin="#ffffff", secili="#e6efff",
+        metin="#17324d", soluk="#526e87", vurgu="#0878cb", vurgu_h="#0068b5", vurgu_metin="#ffffff",
+        kullanici="#096db5", kullanici_metin="#ffffff", secili="#e0f0fc",
         scroll="#cbd1de", scroll_h="#aab2c6",
         hata="#d9534f", basari="#1e9e4f", uyari="#c98a00",
     ),
     "dark": dict(
-        bg="#0e1116", panel="#12151b", kart="#171b22", kart2="#1f242d", sinir="#272d38",
-        metin="#e7eaf0", soluk="#8b94a6", vurgu="#3d8bff", vurgu_h="#5c9fff", vurgu_metin="#ffffff",
-        kullanici="#2f6fe0", kullanici_metin="#ffffff", secili="#1c2636",
-        scroll="#2d3441", scroll_h="#3b4455",
+        bg="#080f1d", panel="#0b1424", kart="#101d31", kart2="#14243a", sinir="#23354e",
+        metin="#e5edf8", soluk="#90a2bc", vurgu="#36b6f5", vurgu_h="#76d1ff", vurgu_metin="#061728",
+        kullanici="#12365a", kullanici_metin="#e1f3ff", secili="#142e49",
+        scroll="#25435a", scroll_h="#346c94",
         hata="#ef6b66", basari="#3ccf7a", uyari="#f0b429",
     ),
 }
@@ -71,6 +80,15 @@ def _rgba(hex_renk: str, yuzde: int) -> str:
 
 QSS_SABLON = Template("""
 QMainWindow { background: ${bg}; }
+QTabWidget::pane { border: none; }
+QTabBar::tab { color: ${soluk}; padding: 12px 22px; border-bottom: 2px solid transparent; }
+QTabBar::tab:selected { color: ${vurgu}; border-bottom: 2px solid ${vurgu}; }
+QTabBar::tab:hover { background: ${kart2}; }
+QFrame#gorevKarti { background: ${kart}; border: 1px solid ${sinir}; border-radius: 14px; }
+QLabel#gorevBaslik { color: ${metin}; font-size: 13px; font-weight: 600; }
+QTextEdit#gorevAyrinti { background: ${kart2}; color: ${metin}; border: none; border-radius: 6px; padding: 8px; }
+QProgressBar { background: ${kart2}; border: none; }
+QProgressBar::chunk { background: ${vurgu}; }
 QWidget#kok { background: ${bg}; }
 
 /* ---------- Kaydırma çubuğu ---------- */
@@ -104,6 +122,7 @@ QLabel#sohbetBasligi { color: ${metin}; font-size: 16px; font-weight: 600; backg
 QLabel#durum { padding: 5px 13px; border-radius: 13px; font-size: 12px; font-weight: 600; }
 QLabel#durum[durum="yukleniyor"] { color: ${uyari}; background: ${uyari_bg}; }
 QLabel#durum[durum="hazir"] { color: ${basari}; background: ${basari_bg}; }
+QLabel#durum[durum="bekliyor"], QLabel#durum[durum="mesgul"] { color: ${vurgu}; background: ${vurgu_bg}; }
 QLabel#durum[durum="dusunuyor"] { color: ${vurgu}; background: ${vurgu_bg}; }
 QLabel#durum[durum="hata"] { color: ${hata}; background: ${hata_bg}; }
 
@@ -157,10 +176,10 @@ QPushButton#mikrofon:hover { border-color: ${vurgu}; }
 QPushButton#mikrofon[aktif="evet"] { background: ${hata}; color: #ffffff; border-color: ${hata}; }
 QPushButton#sustur { background: transparent; color: ${soluk}; border: 1px solid ${sinir}; border-radius: 19px; font-size: 14px; }
 QPushButton#sustur:hover { color: ${hata}; border-color: ${hata}; }
-QPushButton#ellerSerbest { background: transparent; color: ${soluk}; border: 1px solid ${sinir}; border-radius: 13px;
+QPushButton#sesliAsistan { background: transparent; color: ${soluk}; border: 1px solid ${sinir}; border-radius: 13px;
     padding: 5px 14px; font-size: 12px; font-weight: 600; }
-QPushButton#ellerSerbest:hover { border-color: ${vurgu}; color: ${vurgu}; }
-QPushButton#ellerSerbest:checked { background: ${basari_bg}; color: ${basari}; border-color: ${basari}; }
+QPushButton#sesliAsistan:hover { border-color: ${vurgu}; color: ${vurgu}; }
+QPushButton#sesliAsistan:checked { background: ${basari_bg}; color: ${basari}; border-color: ${basari}; }
 QComboBox { background: ${kart2}; color: ${metin}; border: 1px solid ${sinir}; border-radius: 8px; padding: 7px 12px;
     min-width: 230px; font-size: 13px; }
 QComboBox:hover { border-color: ${vurgu}; }
@@ -194,6 +213,64 @@ QDialog QPushButton { background: ${kart2}; color: ${metin}; border: 1px solid $
 QDialog QPushButton:hover { border-color: ${vurgu}; }
 QLineEdit { background: ${kart2}; color: ${metin}; border: 1px solid ${sinir}; border-radius: 8px; padding: 6px 10px; }
 QToolTip { background: ${kart}; color: ${metin}; border: 1px solid ${sinir}; padding: 4px 8px; }
+
+/* MFYAI çalışma alanı: derin lacivert, yumuşak yüzeyler ve ölçülü mavi. */
+QWidget#calismaGovde { background: ${bg}; }
+QLabel#logo { color: ${metin}; font-size: 25px; font-weight: 700; letter-spacing: 0px; }
+QLabel#logoAlt { color: ${soluk}; font-size: 11px; }
+QWidget#ustCubuk { background: transparent; border-bottom: 1px solid ${sinir}; }
+QLabel#hosgeldinBaslik { font-size: 30px; font-weight: 600; }
+QLabel#cekirdekAlt { color: ${vurgu}; font-size: 11px; }
+QLabel#hosgeldinAlt { font-size: 13px; }
+QLabel#bolumEtiketi { font-size: 10px; padding-top: 12px; }
+QListWidget#gecmis::item { border-radius: 8px; padding: 11px; }
+QPushButton#yeniSohbet { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #117abd,stop:1 #135c9e); color: #ffffff; border: 1px solid #278dd0; border-radius: 9px; }
+QPushButton#yeniSohbet:hover { background: #177ebc; }
+QPushButton#oneri { background: ${kart}; border: 1px solid ${sinir}; border-radius: 12px; padding: 14px 18px; }
+QPushButton#oneri:hover { background: ${kart2}; border-color: ${vurgu}; }
+QFrame#panelKart, QFrame#ayarKarti, QFrame#bilgiSatiri { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 ${kart},stop:1 ${panel}); border: 1px solid ${sinir}; border-radius: 13px; }
+QLabel#panelBaslik { color: ${metin}; font-size: 13px; font-weight: 600; background: transparent; }
+QLabel#metrikDeger { color: ${vurgu}; font-size: 25px; font-weight: 600; background: transparent; }
+QLabel#metrikAlt { color: ${soluk}; font-size: 10px; background: transparent; }
+QFrame#gorevKarti { border-radius: 12px; border: 1px solid ${sinir}; }
+#aiBalon { border-radius: 14px; border: 1px solid ${sinir}; }
+#kullaniciBalon { border-radius: 14px; border: 1px solid ${sinir}; }
+QLabel#gonderen { color: ${vurgu}; padding-bottom: 6px; }
+QFrame#girisKapsayici { border-radius: 16px; border: 1px solid ${sinir}; }
+QFrame#girisKapsayici[odak="evet"] { border: 1px solid ${vurgu}; }
+QPushButton#gonder, QPushButton#mikrofon, QPushButton#sustur { border-radius: 10px; }
+QPushButton#sesliAsistan { border-radius: 8px; padding: 7px 12px; }
+QPushButton#temaDugme, QPushButton#ekleDugme { border-radius: 8px; }
+QLabel#durum { border-radius: 10px; padding: 7px 12px; }
+QTextEdit { background: ${kart2}; color: ${metin}; border: 1px solid ${sinir}; border-radius: 9px; padding: 10px; font-size: 13px; selection-background-color: ${vurgu}; }
+QTextEdit#giris { background: transparent; border: none; padding: 0; }
+QTreeWidget, QGraphicsView, QPlainTextEdit { background: ${kart2}; color: ${metin}; border: 1px solid ${sinir}; border-radius: 9px; selection-background-color: ${secili}; }
+QTreeWidget::item { padding: 7px; }
+QTreeWidget::item:selected { background: ${secili}; color: ${vurgu}; }
+QHeaderView::section { background: ${kart}; color: ${soluk}; padding: 8px; border: none; border-bottom: 1px solid ${sinir}; }
+QPlainTextEdit { padding: 10px; font-family: Consolas; font-size: 12px; }
+QCheckBox { color: ${metin}; padding: 5px; }
+QDateTimeEdit { background: ${kart2}; color: ${metin}; border: 1px solid ${sinir}; border-radius: 8px; padding: 8px; }
+QSpinBox { background: ${kart2}; color: ${metin}; border: 1px solid ${sinir}; border-radius: 8px; padding: 8px; min-width: 150px; }
+QListWidget#projeListesi { background: ${kart}; color: ${metin}; border: 1px solid ${sinir}; border-radius: 12px; padding: 8px; }
+QListWidget#projeListesi::item { padding: 14px; border-bottom: 1px solid ${sinir}; }
+QListWidget#projeListesi::item:selected { background: ${secili}; color: ${vurgu}; }
+QTabWidget#anaSekmeler { background: ${panel}; }
+QTabWidget#anaSekmeler::pane { border: none; }
+QTabWidget#anaSekmeler QTabBar::tab { padding: 16px 12px; font-size: 12px; }
+QTabWidget#anaSekmeler QTabBar::tab:selected { color: ${vurgu}; background: ${bg}; }
+QTabWidget#anaSekmeler QTabBar::scroller { width: 48px; }
+QTabBar QToolButton { background: ${kart}; color: ${vurgu}; border: 1px solid ${sinir}; }
+QLineEdit, QComboBox { border-radius: 8px; }
+QPushButton#kenarDugme:checked { background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 ${secili},stop:1 ${kart}); border-left: 3px solid ${vurgu}; border-radius: 12px; }
+QFrame#panelKart, QFrame#ayarKarti { border-radius: 17px; }
+QPushButton#oneri { border-radius: 16px; }
+QFrame#girisKapsayici[odak="evet"] { background: ${kart2}; border-color: ${vurgu}; }
+QTabWidget#anaSekmeler QTabBar::tab:selected { background: ${secili}; border-bottom: 2px solid ${vurgu}; border-top-left-radius: 10px; border-top-right-radius: 10px; }
+QListWidget#gecmis::item:selected { background: ${secili}; border-left: 2px solid ${vurgu}; }
+
+QLabel#toast { border-radius: 10px; }
+
 """)
 
 
@@ -204,7 +281,7 @@ def stil_olustur(t: dict, punto: int) -> str:
     degerler["uyari_bg"] = _rgba(t["uyari"], 14)
     degerler["vurgu_bg"] = _rgba(t["vurgu"], 14)
     degerler["hata_bg"] = _rgba(t["hata"], 14)
-    return QSS_SABLON.safe_substitute(**degerler)
+    return QSS_SABLON.safe_substitute(**degerler) + cam_tema.stil(t, punto)
 
 
 # ============================================================
@@ -260,6 +337,9 @@ class Anahtar(QAbstractButton):
 
     def _animasyon(self, acik):
         self._anim.stop()
+        if ui.AZ_HAREKET:
+            self._konum_ayarla(float(acik))
+            return
         self._anim.setStartValue(self._konum)
         self._anim.setEndValue(1.0 if acik else 0.0)
         self._anim.start()
@@ -303,6 +383,7 @@ class Toast(QLabel):
         self.hide()
 
     def goster(self, metin: str, hata: bool = False):
+        self._anim.setDuration(0 if ui.AZ_HAREKET else 220)
         self.setProperty("hata", "evet" if hata else "hayir")
         self.style().unpolish(self)
         self.style().polish(self)
@@ -374,6 +455,7 @@ class MesajSatiri(QWidget):
         super().__init__()
         self.ai_mi = ai_mi
         self.ham_metin = metin
+        self.akiyor = akiyor
 
         satir = QHBoxLayout(self)
         satir.setContentsMargins(0, 0, 0, 0)
@@ -402,6 +484,13 @@ class MesajSatiri(QWidget):
         self.etiket.linkActivated.connect(baglanti_ac)
         self.etiket.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         ic.addWidget(self.etiket)
+        self.genislet = HareketliDugme("Devamını göster")
+        self.genislet.setObjectName("kopyala")
+        self.genislet.setCheckable(True)
+        self.genislet.toggled.connect(self._uzunluk_ayarla)
+        ic.addWidget(self.genislet, 0, Qt.AlignmentFlag.AlignLeft)
+        self.kod_duzeni = QHBoxLayout()
+        ic.addLayout(self.kod_duzeni)
 
         self.kopyala_dugmesi = None
         if ai_mi:
@@ -420,13 +509,38 @@ class MesajSatiri(QWidget):
             satir.addWidget(self.balon)
 
         self.metni_ayarla(metin)
+        if not akiyor:
+            self._kod_dugmeleri_kur()
+
+    def _kod_dugmeleri_kur(self):
+        while self.kod_duzeni.count():
+            oge = self.kod_duzeni.takeAt(0)
+            if oge.widget():
+                oge.widget().deleteLater()
+        if not self.ai_mi:
+            return
+        for i, kod in enumerate(re.findall(r"```[^\n]*\n(.*?)```", self.ham_metin, re.DOTALL)):
+            dugme = HareketliDugme(f"Kod {i + 1} · Kopyala")
+            dugme.setObjectName("kopyala")
+            dugme.clicked.connect(lambda _=False, metin=kod: QApplication.clipboard().setText(metin))
+            self.kod_duzeni.addWidget(dugme)
 
     def metni_ayarla(self, metin: str):
         self.ham_metin = metin
         self.etiket.setText(md_hazirla(metin) if self.ai_mi else metin)
+        self._uzunluk_ayarla()
+
+    def _uzunluk_ayarla(self):
+        uzun = not self.akiyor and (len(self.ham_metin) > 1800 or self.ham_metin.count("\n") > 24)
+        self.genislet.setVisible(uzun)
+        self.etiket.setMaximumHeight(280 if uzun and not self.genislet.isChecked() else 16777215)
+        self.genislet.setText("Daha az göster" if self.genislet.isChecked() else "Devamını göster")
 
     def tamamla(self):
         """Akış bittiğinde kopyala düğmesini gösterir."""
+        self.akiyor = False
+        self._uzunluk_ayarla()
+        self._kod_dugmeleri_kur()
         if self.kopyala_dugmesi is not None:
             self.kopyala_dugmesi.setVisible(True)
 
@@ -449,15 +563,23 @@ class Hosgeldin(QWidget):
     def __init__(self):
         super().__init__()
         duzen = QVBoxLayout(self)
-        duzen.setContentsMargins(40, 0, 40, 40)
+        duzen.setContentsMargins(32, 12, 32, 20)
         duzen.addStretch(3)
+        self.cekirdek = Marka()
+        duzen.addWidget(self.cekirdek, 0, Qt.AlignmentFlag.AlignHCenter)
+        duzen.addSpacing(10)
 
-        baslik = QLabel("Merhaba, ben MFY AI")
+        baslik = QLabel("MFYAI")
         baslik.setObjectName("hosgeldinBaslik")
         baslik.setAlignment(Qt.AlignmentFlag.AlignCenter)
         duzen.addWidget(baslik)
+        alt_baslik = QLabel("Kişisel yapay zekâ asistanın")
+        alt_baslik.setObjectName("cekirdekAlt")
+        alt_baslik.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        duzen.addWidget(alt_baslik)
+        duzen.addSpacing(10)
 
-        self.alt = QLabel("Bilgisayarını senin için yönetmeye hazırım. Ne yapmamı istersin?")
+        self.alt = QLabel("Bir fikir, bir görev ya da küçük bir yardım. Nereden başlayalım?")
         self.alt.setObjectName("hosgeldinAlt")
         self.alt.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.alt.setWordWrap(True)
@@ -469,7 +591,9 @@ class Hosgeldin(QWidget):
         izgara.setContentsMargins(0, 0, 0, 0)
         izgara.setSpacing(12)
         for i, metin in enumerate(ONERILER):
-            dugme = QPushButton(metin)
+            dugme = HareketliDugme(metin)
+            dugme.setMinimumHeight(66)
+            dugme.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             dugme.setObjectName("oneri")
             dugme.setCursor(Qt.CursorShape.PointingHandCursor)
             dugme.clicked.connect(lambda _=False, m=metin: self.oneri_secildi.emit(m))
@@ -479,6 +603,11 @@ class Hosgeldin(QWidget):
 
     def alt_metin_ayarla(self, metin: str):
         self.alt.setText(metin)
+
+    def resizeEvent(self, event):
+        boyut = 76 if self.height() < 490 else 120
+        self.cekirdek.setFixedSize(boyut, boyut)
+        super().resizeEvent(event)
 
 
 # ============================================================
@@ -494,11 +623,14 @@ class AnaPencere(QMainWindow):
     sig_onay = Signal(str, object)
     sig_bildirim = Signal(str)
     sig_ses_durum = Signal(str, str)
-    sig_ses_metin = Signal(str)
+    sig_ses_metin = Signal(str, str)
     sig_ses_bilgi = Signal(str)
     sig_ses_hata = Signal(str)
     sig_ses_hazir = Signal()
-    sig_ses_eller_serbest = Signal(bool)
+    sig_ses_asistan = Signal(bool)
+    sig_hafiza_silindi = Signal(str)
+    sig_hafiza_hata = Signal(str, str)
+    sig_ilerleme = Signal(str, str, str)
 
     def __init__(self):
         super().__init__()
@@ -515,6 +647,7 @@ class AnaPencere(QMainWindow):
         except (TypeError, ValueError):
             self.ayar_punto = 14
         self.enter_gonderir = bool(self.ayarlar.al("enter_gonderir"))
+        ui.AZ_HAREKET = bool(self.ayarlar.al("az_hareket"))
         self.oturumlar = OturumDeposu()
 
         # --- Sesli konuşma ayarları ve durumu ---
@@ -530,12 +663,15 @@ class AnaPencere(QMainWindow):
         self.ses_hazir = False
         self.ses_yukleniyor = False
         self._ses_bekleyen = []         # ses hazır olunca çalıştırılacak işler
-        self._eller_serbest = False     # gizlilik: mikrofon açılışta ASLA kendiliğinden açılmaz
+        self._sesli_asistan = False     # gizlilik: mikrofon açılışta ASLA kendiliğinden açılmaz
+        self._tek_dinleme_istendi = False
         self._son_sesli = False         # son mesaj mikrofonla mı geldi?
 
         # --- Durum ---
         self.aktif_oturum = None
         self.dusunuyor = False
+        self._iptal_ediliyor = False
+        self._silinen_bekleyen = set()
         self._akis_oturum = None
         self._akis_metin = ""
         self._akis_satiri = None
@@ -575,14 +711,24 @@ class AnaPencere(QMainWindow):
         self.sig_ses_bilgi.connect(self._ses_bilgi_geldi)
         self.sig_ses_hata.connect(self._ses_hata_geldi)
         self.sig_ses_hazir.connect(self._ses_hazir_oldu)
-        self.sig_ses_eller_serbest.connect(self._ses_eller_serbest_degisti)
+        self.sig_ses_asistan.connect(self._ses_asistan_degisti)
+        self.sig_hafiza_silindi.connect(self._hafiza_silindi)
+        self.sig_hafiza_hata.connect(self._hafiza_silme_hatasi)
+        self.sig_ilerleme.connect(self._ilerleme_geldi)
 
         # --- Arayüz ---
         self._arayuzu_kur()
         self._stili_uygula()
         self._gecmis_yenile()
         self._yeni_sohbet()
+        self._sayfa_goster(2)
         self._gonder_dugmesi_guncelle()
+        self._ses_seviye_z = QTimer(self)
+        self._ses_seviye_z.timeout.connect(self._ses_seviyesi_guncelle)
+        self._ses_seviye_z.start(80)
+        self._merkez_z = QTimer(self)
+        self._merkez_z.timeout.connect(self._merkezi_yenile)
+        self._merkez_z.start(1500)
 
         # Pencere açıldıktan sonra arka planda yüklemeye başla
         self.ai.yukle(on_hazir=self.sig_hazir.emit, on_hata=self.sig_yukleme_hatasi.emit)
@@ -598,15 +744,57 @@ class AnaPencere(QMainWindow):
         ana.setContentsMargins(0, 0, 0, 0)
         ana.setSpacing(0)
 
-        ana.addWidget(self._kenar_cubugu_kur())
+        self.kenar = self._kenar_cubugu_kur()
+        ana.addWidget(self.kenar)
 
         self.sayfalar = QStackedWidget()
         self.sayfalar.addWidget(self._sohbet_sayfasi_kur())    # 0
         self.sayfalar.addWidget(self._ayarlar_sayfasi_kur())   # 1
-        self.sayfalar.addWidget(self._hafiza_sayfasi_kur())    # 2
-        ana.addWidget(self.sayfalar, 1)
+        self.genel_bakis = GenelBakis()
+        self.sayfalar.addWidget(self.genel_bakis)             # 2
+        self.is_akisi = AkisPanel(self.ai)
+        self.sayfalar.addWidget(self.is_akisi)               # 3
+        bildir = lambda metin: self.toast.goster(metin)
+        self.hatirlaticilar_sayfasi = MasaustuPanel(self.ai)
+        self.sayfalar.addWidget(self.hatirlaticilar_sayfasi)  # 4
+        self.projeler_sayfasi = Projeler(self.ayarlar, bildir)
+        self.gelistirme_sayfasi = MuhendisPanel(self.ai, self.projeler_sayfasi)
+        self.projeler_sayfasi.gelistir.connect(lambda: self._sayfa_goster(5))
+        self.sayfalar.addWidget(self.gelistirme_sayfasi)      # 5
+        self.sayfalar.addWidget(self.projeler_sayfasi)        # 6
+        self.zamanlama_sayfasi = ZamanlamaPanel(self.ai)
+        self.sayfalar.addWidget(self.zamanlama_sayfasi)       # 7
+        self.gorsel_sayfasi = GorselPanel()
+        self.sayfalar.addWidget(self.gorsel_sayfasi)          # 8
+        from kamera_kontrolu import KameraPanel
+        self.kamera_panel = KameraPanel(self.ai)
+        self.sayfalar.addWidget(self.kamera_panel)
+        sag = QVBoxLayout()
+        sag.setSpacing(0)
+        self.gezinme = QTabWidget()
+        self.gezinme.setObjectName("anaSekmeler")
+        # Yalnızca sekme çubuğu; içerikler tek ortak yığında tutulur.
+        self.gezinme.setMaximumHeight(58)
+        self._sekme_indeksleri = [2, 0, 3, 4, 5, 6, 7, 8, 9, 1]
+        for ad in ("Genel Bakış", "Sohbet", "İş Akışı", "Masaüstü Ajanı", "Geliştirme", "Projeler", "Zamanlanan Görevler", "Görsel Stüdyo", "Kamera Kontrolü", "Ayarlar"):
+            self.gezinme.addTab(QWidget(), ad)
+        self.gezinme.tabBar().setExpanding(False)
+        self.gezinme.tabBar().setUsesScrollButtons(True)
+        self.sistem_ozeti = QLabel("● Başlatılıyor")
+        self.sistem_ozeti.setObjectName("durum")
+        self.sistem_ozeti.setProperty("durum", "yukleniyor")
+        self.sistem_ozeti.setContentsMargins(8, 0, 18, 0)
+        self.gezinme.setCornerWidget(self.sistem_ozeti, Qt.Corner.TopRightCorner)
+        self.gezinme.currentChanged.connect(lambda i: self._sayfa_goster(self._sekme_indeksleri[i]))
+        sag.addWidget(self.gezinme)
+        sag.addWidget(self.sayfalar, 1)
+        ana.addLayout(sag, 1)
 
         self.toast = Toast(kok)
+        for depo in (self.oturumlar,self.ayarlar):
+            if getattr(depo,'yukleme_hatasi',None):
+                QTimer.singleShot(500,lambda mesaj=depo.yukleme_hatasi:self.toast.goster(mesaj,hata=True))
+
 
         self._kisayol_mikrofon = QShortcut(QKeySequence("F9"), self)
         self._kisayol_mikrofon.activated.connect(self._mikrofon_tikla)
@@ -616,26 +804,49 @@ class AnaPencere(QMainWindow):
     def _kenar_cubugu_kur(self) -> QWidget:
         kenar = QFrame()
         kenar.setObjectName("kenar")
-        kenar.setFixedWidth(280)
+        kenar.setFixedWidth(230)
         duzen = QVBoxLayout(kenar)
         duzen.setContentsMargins(16, 24, 16, 16)
         duzen.setSpacing(8)
 
+        marka_satiri = QHBoxLayout()
+        marka_satiri.setSpacing(8)
+        marka_satiri.addWidget(Marka(40))
         logo = QLabel("MFY AI")
         logo.setObjectName("logo")
-        duzen.addWidget(logo)
-        logo_alt = QLabel("Kişisel bilgisayar asistanı")
+        marka_satiri.addWidget(logo, 1)
+        duzen.addLayout(marka_satiri)
+        logo_alt = QLabel("Kişisel çalışma alanın")
         logo_alt.setObjectName("logoAlt")
         duzen.addWidget(logo_alt)
         duzen.addSpacing(14)
 
-        yeni = QPushButton("＋  Yeni Sohbet")
+        yeni = HareketliDugme("Yeni sohbet")
+        ikon_ayarla(yeni, "plus")
         yeni.setObjectName("yeniSohbet")
         yeni.setCursor(Qt.CursorShape.PointingHandCursor)
         yeni.setMinimumHeight(46)
         yeni.clicked.connect(self._yeni_sohbet)
         duzen.addWidget(yeni)
         duzen.addSpacing(10)
+        self.yan_gezinme = {}
+        for indeks, ad, ikon in ((2, "Genel Bakış", "dashboard"), (3, "İş Akışı", "flow"),
+                                (4, "Masaüstü Ajanı", "dashboard"), (5, "Geliştirme", "code"), (6, "Projeler", "folder"),
+                                (7, "Zamanlanan Görevler", "bell"), (8, "Görsel Stüdyo", "spark")):
+            b = HareketliDugme(ad)
+            b.setObjectName("kenarDugme")
+            b.setCheckable(True)
+            ikon_ayarla(b, ikon)
+            b.clicked.connect(lambda _=False, i=indeks: self._sayfa_goster(i))
+            duzen.addWidget(b)
+            self.yan_gezinme[indeks] = b
+        duzen.addSpacing(12)
+        self.sohbet_arama = QLineEdit()
+        self.sohbet_arama.setPlaceholderText("Sohbetlerde ara…")
+        self.sohbet_arama.setClearButtonEnabled(True)
+        self.sohbet_arama.setAccessibleName("Sohbetlerde ara")
+        self.sohbet_arama.textChanged.connect(self._gecmis_yenile)
+        duzen.addWidget(self.sohbet_arama)
 
         etiket = QLabel("SOHBETLER")
         etiket.setObjectName("bolumEtiketi")
@@ -653,14 +864,8 @@ class AnaPencere(QMainWindow):
         self.gecmis.itemClicked.connect(self._gecmis_tiklandi)
         duzen.addWidget(self.gecmis, 1)
 
-        self.hafiza_dugmesi = QPushButton("🧠   Hafıza")
-        self.hafiza_dugmesi.setObjectName("kenarDugme")
-        self.hafiza_dugmesi.setCheckable(True)
-        self.hafiza_dugmesi.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.hafiza_dugmesi.clicked.connect(self._hafiza_dugmesi_tiklandi)
-        duzen.addWidget(self.hafiza_dugmesi)
-
-        self.ayar_dugmesi = QPushButton("⚙   Ayarlar")
+        self.ayar_dugmesi = HareketliDugme("Ayarlar")
+        ikon_ayarla(self.ayar_dugmesi, "settings")
         self.ayar_dugmesi.setObjectName("kenarDugme")
         self.ayar_dugmesi.setCheckable(True)
         self.ayar_dugmesi.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -669,33 +874,36 @@ class AnaPencere(QMainWindow):
         return kenar
 
     def _sohbet_sayfasi_kur(self) -> QWidget:
-        sayfa = QWidget()
+        sayfa = ui.KomutaAlani()
         duzen = QVBoxLayout(sayfa)
         duzen.setContentsMargins(0, 0, 0, 0)
         duzen.setSpacing(0)
 
         # Üst çubuk
         ust = QWidget()
+        ust.setObjectName("ustCubuk")
         ust_duzen = QHBoxLayout(ust)
         ust_duzen.setContentsMargins(32, 20, 32, 10)
+        menu = HareketliDugme()
+        menu.setObjectName("kenarDugme")
+        menu.setToolTip("Sohbet menüsünü aç / kapat")
+        menu.setAccessibleName("Sohbet menüsünü aç / kapat")
+        ikon_ayarla(menu, "menu")
+        menu.clicked.connect(self._kenari_degistir)
+        ust_duzen.addWidget(menu)
         self.baslik_etiketi = QLabel("Yeni sohbet")
+        self.baslik_etiketi.setTextFormat(Qt.TextFormat.PlainText)
+        self.baslik_etiketi.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.baslik_etiketi.setObjectName("sohbetBasligi")
-        ust_duzen.addWidget(self.baslik_etiketi)
+        ust_duzen.addWidget(self.baslik_etiketi, 1)
         ust_duzen.addStretch(1)
-        self.uyandirma_dugmesi = QPushButton("🗣  Hey MFY")
-        self.uyandirma_dugmesi.setObjectName("ellerSerbest")
-        self.uyandirma_dugmesi.setCheckable(True)
-        self.uyandirma_dugmesi.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.uyandirma_dugmesi.setToolTip("Sürekli dinler; yalnızca “Hey MFY” dediğinde komutunu alır")
-        self.uyandirma_dugmesi.clicked.connect(self._uyandirma_tikla)
-        ust_duzen.addWidget(self.uyandirma_dugmesi)
-        self.eller_serbest_dugmesi = QPushButton("🎧  Eller serbest")
-        self.eller_serbest_dugmesi.setObjectName("ellerSerbest")
-        self.eller_serbest_dugmesi.setCheckable(True)
-        self.eller_serbest_dugmesi.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.eller_serbest_dugmesi.setToolTip("Sürekli dinler; konuşunca otomatik anlar ve cevap verir")
-        self.eller_serbest_dugmesi.clicked.connect(self._eller_serbest_tikla)
-        ust_duzen.addWidget(self.eller_serbest_dugmesi)
+        self.asistan_dugmesi = HareketliDugme("Sesli asistan")
+        self.asistan_dugmesi.setObjectName("sesliAsistan")
+        self.asistan_dugmesi.setCheckable(True)
+        self.asistan_dugmesi.setCursor(Qt.CursorShape.PointingHandCursor)
+        ikon_ayarla(self.asistan_dugmesi, "headphones")
+        self.asistan_dugmesi.setToolTip("Açıkken MFY / mefeye demeni bekler. Tekrar basınca mikrofon kapanır.")
+        self.asistan_dugmesi.clicked.connect(self._asistan_tikla)
         self.durum_etiketi = QLabel()
         self.durum_etiketi.setObjectName("durum")
         ust_duzen.addWidget(self.durum_etiketi)
@@ -730,9 +938,18 @@ class AnaPencere(QMainWindow):
         giris_alani = QWidget()
         giris_duzen = QVBoxLayout(giris_alani)
         giris_duzen.setContentsMargins(24, 6, 24, 22)
+        self.gorev_karti = GorevKarti()
+        giris_duzen.addWidget(self.gorev_karti)
+        self.hata_dugmesi = HareketliDugme("Son mesajı düzenleyerek yeniden dene")
+        self.hata_dugmesi.setObjectName("kenarDugme")
+        self.hata_dugmesi.clicked.connect(self._hatali_mesaji_duzenle)
+        self.hata_dugmesi.hide()
+        giris_duzen.addWidget(self.hata_dugmesi)
+        self._hatali_metin = ""
 
         self.giris_kapsayici = QFrame()
         self.giris_kapsayici.setObjectName("girisKapsayici")
+        cam_tema.golge(self.giris_kapsayici, QColor(1, 13, 35, 36))
         self.giris_kapsayici.setProperty("odak", "hayir")
         kap_duzen = QHBoxLayout(self.giris_kapsayici)
         kap_duzen.setContentsMargins(20, 7, 8, 7)
@@ -753,7 +970,9 @@ class AnaPencere(QMainWindow):
         self.sustur_dugmesi.setVisible(False)
         kap_duzen.addWidget(self.sustur_dugmesi, 0, Qt.AlignmentFlag.AlignBottom)
 
-        self.mikrofon_dugmesi = QPushButton("🎤")
+        self.mikrofon_dugmesi = HareketliDugme()
+        ikon_ayarla(self.mikrofon_dugmesi, "mic")
+        self.mikrofon_dugmesi.setAccessibleName("Mikrofon")
         self.mikrofon_dugmesi.setObjectName("mikrofon")
         self.mikrofon_dugmesi.setProperty("aktif", "hayir")
         self.mikrofon_dugmesi.setFixedSize(38, 38)
@@ -766,23 +985,53 @@ class AnaPencere(QMainWindow):
         self.gonder_dugmesi.setObjectName("gonder")
         self.gonder_dugmesi.setFixedSize(38, 38)
         self.gonder_dugmesi.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.gonder_dugmesi.clicked.connect(lambda: self._gonder())
+        self.gonder_dugmesi.clicked.connect(self._gonder_veya_durdur)
         kap_duzen.addWidget(self.gonder_dugmesi, 0, Qt.AlignmentFlag.AlignBottom)
 
         giris_duzen.addWidget(ortala(self.giris_kapsayici, ICERIK_GENISLIGI))
+        ses_satiri = QHBoxLayout()
+        ses_satiri.addWidget(self.asistan_dugmesi)
+        ses_satiri.addStretch()
+        self.ses_dalgasi = ui.SesDalgasi()
+        ses_satiri.addWidget(self.ses_dalgasi)
+        self.mikrofon_durumu = QLabel("Mikrofon kapalı")
+        self.mikrofon_durumu.setObjectName("ayarAciklama")
+        ses_satiri.addWidget(self.mikrofon_durumu)
+        giris_duzen.addLayout(ses_satiri)
         duzen.addWidget(giris_alani)
         return sayfa
 
     def _ayarlar_sayfasi_kur(self) -> QWidget:
         sayfa = QWidget()
         duzen = QVBoxLayout(sayfa)
-        duzen.setContentsMargins(48, 36, 48, 36)
+        duzen.setContentsMargins(28, 24, 28, 20)
+        ust = QHBoxLayout()
+        baslik = QLabel("Ayarlar")
+        baslik.setObjectName("sayfaBasligi")
+        ust.addWidget(baslik, 1)
+        geri = HareketliDugme("Sohbete dön")
+        geri.setObjectName("kenarDugme")
+        geri.clicked.connect(lambda: self._sayfa_goster(0))
+        ust.addWidget(geri)
+        duzen.addLayout(ust)
+        self.ayar_sekmeleri = QTabWidget()
+        self.ayar_sekmeleri.addTab(self._genel_ayarlar_kur(), "Görünüm")
+        self.ayar_sekmeleri.addTab(self.ses_ayar_sayfasi, "Ses")
+        self.ayar_sekmeleri.addTab(self._hafiza_sayfasi_kur(), "Hafıza")
+        self.ayar_sekmeleri.currentChanged.connect(
+            lambda i: self._hafiza_yenile() if i == 2 else None)
+        duzen.addWidget(self.ayar_sekmeleri)
+        return sayfa
+
+    def _genel_ayarlar_kur(self) -> QWidget:
+        sayfa = QWidget()
+        duzen = QVBoxLayout(sayfa)
+        duzen.setContentsMargins(0, 18, 0, 0)
         duzen.setSpacing(16)
 
         baslik = QLabel("Ayarlar")
         baslik.setObjectName("sayfaBasligi")
-        duzen.addWidget(baslik)
-        duzen.addSpacing(6)
+        baslik.deleteLater()
 
         # Kartlar çok olduğu için kaydırılabilir alan (bundan sonra 'duzen' bu iç düzene işaret eder)
         dis_duzen = duzen
@@ -844,6 +1093,24 @@ class AnaPencere(QMainWindow):
                                          "Shift+Enter her zaman alt satıra geçer.", self.enter_anahtari))
 
         # --- Sesli konuşma ---
+        self.hareket_anahtari = Anahtar()
+        self.hareket_anahtari.setChecked(ui.AZ_HAREKET)
+        self.hareket_anahtari.toggled.connect(self._hareket_degisti)
+        duzen.addWidget(self._ayar_karti("Hareketi azalt", "Geçişleri ve hareketli göstergeleri sadeleştir.", self.hareket_anahtari))
+        duzen.addStretch(1)
+        self.ses_ayar_sayfasi = QScrollArea()
+        self.ses_ayar_sayfasi.setWidgetResizable(True)
+        ses_govde = QWidget()
+        ses_govde.setObjectName("mesajAlani")
+        duzen = QVBoxLayout(ses_govde)
+        duzen.setContentsMargins(0, 18, 12, 0)
+        duzen.setSpacing(16)
+        self.ses_ayar_sayfasi.setWidget(ses_govde)
+        ses_yardim = QLabel("Sohbetteki Sesli asistan düğmesini aç; ardından “MFY” veya “mefeye” diye seslen. "
+                            "Adını söyledikten sonra tek komut için 10 saniye dinler. F9 ile doğrudan komut verebilirsin.")
+        ses_yardim.setWordWrap(True)
+        ses_yardim.setObjectName("ayarAciklama")
+        duzen.addWidget(ses_yardim)
         self.ses_cevap_anahtari = Anahtar()
         self.ses_cevap_anahtari.setChecked(self.ayar_ses_cevap)
         self.ses_cevap_anahtari.toggled.connect(self._ses_cevap_degisti)
@@ -913,7 +1180,7 @@ class AnaPencere(QMainWindow):
     def _hafiza_sayfasi_kur(self) -> QWidget:
         sayfa = QWidget()
         duzen = QVBoxLayout(sayfa)
-        duzen.setContentsMargins(48, 36, 48, 28)
+        duzen.setContentsMargins(0, 18, 0, 0)
         duzen.setSpacing(14)
 
         baslik = QLabel("Hafıza")
@@ -961,6 +1228,14 @@ class AnaPencere(QMainWindow):
         self.hafiza_durum = QLabel()
         self.hafiza_durum.setObjectName("ayarAciklama")
         duzen.addWidget(self.hafiza_durum)
+        yeniden = QPushButton("Hafızayı yeniden yükle")
+        yeniden.setObjectName("kenarDugme")
+        yeniden.clicked.connect(lambda: self.ai.hafizayi_yeniden_yukle())
+        duzen.addWidget(yeniden)
+        eski = QPushButton("Sohbete bağlı olmayan eski hafızayı temizle")
+        eski.setObjectName("silDugme")
+        eski.clicked.connect(self._eski_hafizayi_sil)
+        duzen.addWidget(eski)
         return sayfa
 
     def _bilgi_satiri(self, kayit: dict) -> QFrame:
@@ -1001,7 +1276,11 @@ class AnaPencere(QMainWindow):
                 w.setParent(None)
                 w.deleteLater()
 
-        kayitlar = profil.tumu()
+        try:
+            kayitlar = profil.tumu()
+        except (OSError, ValueError) as e:
+            self.hafiza_durum.setText(f"Hafıza okunamadı: {e}")
+            return
         if not kayitlar:
             bos = QLabel("Henüz kayıtlı bir bilgi yok. Sohbet ettikçe seni tanımaya başlarım.")
             bos.setObjectName("ayarAciklama")
@@ -1027,7 +1306,11 @@ class AnaPencere(QMainWindow):
         if hassas_mi(f"{konu} {bilgi}"):
             self.toast.goster("Şifre, anahtar gibi hassas bilgiler kaydedilmez", hata=True)
             return
-        sonuc = profil.ekle(konu, bilgi, kaynak="kullanici")
+        try:
+            sonuc = profil.ekle(konu, bilgi, kaynak="elle")
+        except OSError as e:
+            self.toast.goster(f"Bilgi yazılamadı: {e}", hata=True)
+            return
         if sonuc in ("gecersiz", "dolu"):
             self.toast.goster("Bilgi kaydedilemedi (çok uzun ya da hafıza dolu)", hata=True)
             return
@@ -1037,17 +1320,22 @@ class AnaPencere(QMainWindow):
         self.toast.goster({"eklendi": "Kaydedildi", "guncellendi": "Güncellendi", "ayni": "Bunu zaten biliyordum"}[sonuc])
 
     def _bilgi_sil(self, anahtar: str):
-        if profil.sil(anahtar):
+        try:
+            silindi = profil.sil(anahtar)
+        except OSError as e:
+            self.toast.goster(f"Bilgi silinemedi: {e}", hata=True)
+            return
+        if silindi:
             self._hafiza_yenile()
             self.toast.goster("Unuttum")
 
     def _bildirim_geldi(self, metin: str):
         """Asistanın kendiliğinden verdiği haberler (örn. 'Öğrendim: ...')."""
         self.toast.goster(metin)
-        if self.sayfalar.currentIndex() == 2:
+        if self.sayfalar.currentIndex() == 1 and self.ayar_sekmeleri.currentIndex() == 2:
             self._hafiza_yenile()
         # Hatırlatmalar sesli de okunur (sesli mod açıksa)
-        if (self.ses_hazir and self.ses.cikis_hazir and (self.ayar_ses_cevap or self._eller_serbest)
+        if (self.ses_hazir and self.ses.cikis_hazir and (self.ayar_ses_cevap or self._sesli_asistan)
                 and metin.startswith(("Hatırlatma", "(Kaçırıldı)"))):
             self.ses.konus_dogrudan(metin)
 
@@ -1074,10 +1362,17 @@ class AnaPencere(QMainWindow):
     # TEMA VE STİL
     # ============================================================
     def _stili_uygula(self):
+        ui.KOYU = self.ayar_tema == "dark"
         TEMA.clear()
         TEMA.update(TEMALAR[self.ayar_tema])
+        ui.RENK.update(TEMA)
         uygulama = QApplication.instance()
         uygulama.setStyleSheet(stil_olustur(TEMA, self.ayar_punto))
+        self.kamera_panel.keyboard.yuzey_stili()
+        self.is_akisi.ciz()
+        for yuzey in uygulama.topLevelWidgets():
+            if isinstance(yuzey, ui.CamYuzey):
+                yuzey.update()
         palet = uygulama.palette()
         palet.setColor(QPalette.ColorRole.PlaceholderText, QColor(TEMA["soluk"]))
         uygulama.setPalette(palet)
@@ -1089,6 +1384,29 @@ class AnaPencere(QMainWindow):
         self.enter_anahtari.update()
         self.ses_cevap_anahtari.update()
         self.kulaklik_anahtari.update()
+        for alan in self.findChildren(ui.KomutaAlani) + self.findChildren(Marka):
+            alan.update()
+        for dugme in self.findChildren(QPushButton):
+            if dugme.property("ikonAdi"):
+                renk = TEMA["vurgu_metin"] if dugme.objectName() == "yeniSohbet" else TEMA["vurgu"]
+                ikon_ayarla(dugme, dugme.property("ikonAdi"), renk)
+
+    def _hareket_degisti(self, acik):
+        ui.AZ_HAREKET = acik
+        for cekirdek in self.findChildren(Marka):
+            if acik:
+                cekirdek._zaman.stop()
+            elif cekirdek.isVisible():
+                cekirdek._zaman.start()
+        self._ayarlari_kaydet()
+        if acik:
+            self._nokta_z.stop()
+            self.gorev_karti.cubuk.setRange(0, 1)
+
+    def _kenari_degistir(self):
+        self.kenar.setVisible(not self.kenar.isVisible())
+        if self.kenar.isVisible():
+            ui.belirme(self.kenar)
 
     def _tema_sec(self, kod: str):
         self.ayar_tema = kod
@@ -1111,6 +1429,7 @@ class AnaPencere(QMainWindow):
 
     def _ayarlari_kaydet(self):
         self.ayarlar.toplu_kaydet({
+            "az_hareket": ui.AZ_HAREKET,
             "font_size": self.ayar_punto,
             "appearance_mode": self.ayar_tema,
             "enter_gonderir": self.enter_gonderir,
@@ -1125,14 +1444,44 @@ class AnaPencere(QMainWindow):
     # DURUM GÖSTERGELERİ
     # ============================================================
     def _durum(self, kod: str, metin: str):
+        if hasattr(self, "is_akisi"):
+            self.is_akisi.olay(metin)
         self.durum_etiketi.setProperty("durum", kod)
         self.durum_etiketi.setText(metin)
         stil = self.durum_etiketi.style()
         stil.unpolish(self.durum_etiketi)
         stil.polish(self.durum_etiketi)
+        if hasattr(self, "sistem_ozeti"):
+            self.sistem_ozeti.setText("● " + metin[:26])
+            self.sistem_ozeti.setToolTip(metin)
+            self.sistem_ozeti.setProperty("durum", kod)
+            self.sistem_ozeti.style().unpolish(self.sistem_ozeti)
+            self.sistem_ozeti.style().polish(self.sistem_ozeti)
 
     def _gonder_dugmesi_guncelle(self):
-        self.gonder_dugmesi.setEnabled(self.ai.hazir and not self.dusunuyor)
+        self.gonder_dugmesi.setText("■" if self.dusunuyor else "↑")
+        self.gonder_dugmesi.setToolTip("Görevi durdur (Esc)" if self.dusunuyor else "Gönder")
+        self.gonder_dugmesi.setEnabled(self.ai.hazir and not self._iptal_ediliyor)
+
+    def _gonder_veya_durdur(self):
+        if not self.ai.hazir:
+            self.gonder_dugmesi.setEnabled(False)
+            self.ai.yukle(self.sig_hazir.emit, self.sig_yukleme_hatasi.emit)
+        elif self.dusunuyor:
+            self._gorevi_durdur()
+        else:
+            self._gonder()
+
+    def _gorevi_durdur(self):
+        if self.ai.iptal_et():
+            self.gorev_karti.guncelle("bekliyor", "Durduruluyor", "Devam eden çağrının çıkması bekleniyor.")
+            self._iptal_ediliyor = True
+            self._token_tamponu.clear()
+            if self.ses:
+                self.ses.yanit_iptal()
+            self._durum("dusunuyor", "Durduruluyor…")
+            self._gonder_dugmesi_guncelle()
+            self.toast.goster("Yeni işlemler engellendi; devam eden çağrının çıkması bekleniyor.")
 
     def _giris_odagi(self, odakta: bool):
         self.giris_kapsayici.setProperty("odak", "evet" if odakta else "hayir")
@@ -1150,6 +1499,9 @@ class AnaPencere(QMainWindow):
         self.durum_etiketi.setToolTip(mesaj)
         self.hosgeldin.alt_metin_ayarla(f"Yapay zeka yüklenemedi: {mesaj[:200]}")
         self.toast.goster(f"Hata: {mesaj[:90]}", hata=True)
+        self.gonder_dugmesi.setText("↻")
+        self.gonder_dugmesi.setToolTip("Yüklemeyi yeniden dene")
+        self.gonder_dugmesi.setEnabled(True)
 
     # ============================================================
     # ONAY PENCERESİ (yapay zeka riskli işlem yapmadan önce sorar)
@@ -1158,27 +1510,38 @@ class AnaPencere(QMainWindow):
         """Arka plan thread'inden çağrılır; kullanıcı cevap verene kadar bekler."""
         sonuc = {"cevap": False}
         bitti = threading.Event()
-        self.sig_onay.emit(aciklama, (sonuc, bitti))
-        bitti.wait()
+        istek = gorev.aktif()
+        self.sig_onay.emit(aciklama, (sonuc, bitti, istek))
+        while not bitti.wait(0.1):
+            if istek and istek.iptal.is_set():
+                return False
         return sonuc["cevap"]
 
     def _onay_goster(self, aciklama: str, ek):
-        sonuc, bitti = ek
+        sonuc, bitti, istek = ek
+        self.is_akisi.olay("İşlem için onayın bekleniyor.")
+        self.gorev_karti.guncelle("onay", "Onayın bekleniyor", aciklama)
         try:
-            if self.isMinimized():      # ekran ajanı pencereyi küçültmüş olabilir: onay kutusu görünsün
+            if self.isMinimized() or not self.isVisible():
                 self.showNormal()
             self.activateWindow()
             self.raise_()
             self._ses_dolgu("onay")
             sonuc["cevap"] = self._soru_kutusu("Onay gerekiyor", "MFY AI bir işlem yapmak istiyor.",
-                                               aciklama[:1500], "Onayla", "Reddet")
+                                               aciklama[:1500], "Onayla", "Reddet",
+                                               istek.iptal if istek else None)
         except Exception:
             sonuc["cevap"] = False
         finally:
             bitti.set()
+            if self.dusunuyor and not self._iptal_ediliyor:
+                self.gorev_karti.guncelle("calisiyor", "Yanıt hazırlanıyor", "Onay yanıtın iletildi.")
 
-    def _soru_kutusu(self, baslik, ana_metin, detay="", evet="Evet", hayir="Vazgeç") -> bool:
+    def _soru_kutusu(self, baslik, ana_metin, detay="", evet="Evet", hayir="Vazgeç", iptal=None) -> bool:
+        if iptal is not None and iptal.is_set():
+            return False
         kutu = QMessageBox(self)
+        kutu.setTextFormat(Qt.PlainText)
         kutu.setWindowTitle(baslik)
         kutu.setIcon(QMessageBox.Icon.Warning)
         kutu.setText(ana_metin)
@@ -1187,43 +1550,77 @@ class AnaPencere(QMainWindow):
         dugme_evet = kutu.addButton(evet, QMessageBox.ButtonRole.AcceptRole)
         dugme_hayir = kutu.addButton(hayir, QMessageBox.ButtonRole.RejectRole)
         kutu.setDefaultButton(dugme_hayir)
+        if iptal is not None:
+            timer = QTimer(kutu)
+            timer.timeout.connect(lambda: kutu.reject() if iptal.is_set() else None)
+            timer.start(100)
         kutu.exec()
-        return kutu.clickedButton() is dugme_evet
+        return kutu.clickedButton() is dugme_evet and not (iptal is not None and iptal.is_set())
 
     # ============================================================
     # SAYFA VE SOHBET GEÇMİŞİ
     # ============================================================
     def _sayfa_goster(self, indeks: int):
         self.sayfalar.setCurrentIndex(indeks)
+        for i, b in self.yan_gezinme.items():
+            b.setChecked(i == indeks)
+        if hasattr(self, "gezinme"):
+            self.gezinme.blockSignals(True)
+            self.gezinme.setCurrentIndex(self._sekme_indeksleri.index(indeks))
+            self.gezinme.blockSignals(False)
+            self._merkezi_yenile()
         self.ayar_dugmesi.setChecked(indeks == 1)
-        self.hafiza_dugmesi.setChecked(indeks == 2)
+        self.gorev_karti.setVisible(self.dusunuyor and self.aktif_oturum == self._akis_oturum)
+
+    def _merkezi_yenile(self):
+        if self.sayfalar.currentIndex() == 2:
+            sahip = getattr(self.ai, "otonom_sahibi", None)
+            self.genel_bakis.yenile(self.ai, self.ses, self.dusunuyor or bool(sahip), sahip.durum.text() if sahip else self.gorev_karti.baslik.text())
+        for panel in (self.is_akisi, self.hatirlaticilar_sayfasi, self.gelistirme_sayfasi):
+            panel.baslat_dugme.setEnabled(self.ai.hazir and not self.ai.mesgul and not getattr(self.ai, 'otonom_sahibi', None))
 
     def _ayar_dugmesi_tiklandi(self):
         self._sayfa_goster(0 if self.sayfalar.currentIndex() == 1 else 1)
 
     def _hafiza_dugmesi_tiklandi(self):
-        if self.sayfalar.currentIndex() == 2:
-            self._sayfa_goster(0)
-        else:
-            self._hafiza_yenile()
-            self._sayfa_goster(2)
+        self._sayfa_goster(1)
+        self.ayar_sekmeleri.setCurrentIndex(2)
+        self._hafiza_yenile()
 
     def _gecmis_yenile(self):
         self.gecmis.blockSignals(True)
         self.gecmis.clear()
         secili_satir = -1
+        arama = self.sohbet_arama.text().casefold().strip()
+        son_grup = None
         for i, (sid, baslik) in enumerate(self.oturumlar.liste()):
+            if arama and arama not in baslik.casefold():
+                continue
+            try:
+                tarih = datetime.strptime(sid[:8], "%Y%m%d").date()
+                fark = (datetime.now().date() - tarih).days
+                grup = "Bugün" if fark == 0 else "Dün" if fark == 1 else "Son 7 gün" if 0 < fark < 7 else "Önceki sohbetler"
+            except ValueError:
+                grup = "Önceki sohbetler"
+            if grup != son_grup:
+                ayirici = QListWidgetItem(grup)
+                ayirici.setFlags(Qt.ItemFlag.NoItemFlags)
+                ayirici.setForeground(QColor(TEMA["soluk"]))
+                self.gecmis.addItem(ayirici)
+                son_grup = grup
             oge = QListWidgetItem(baslik)
             oge.setData(Qt.ItemDataRole.UserRole, sid)
             oge.setToolTip(baslik)
             self.gecmis.addItem(oge)
             if sid == self.aktif_oturum:
-                secili_satir = i
+                secili_satir = self.gecmis.count() - 1
         self.gecmis.setCurrentRow(secili_satir)
         self.gecmis.blockSignals(False)
 
     def _gecmis_tiklandi(self, oge: QListWidgetItem):
         sid = oge.data(Qt.ItemDataRole.UserRole)
+        if not sid:
+            return
         if sid == self.aktif_oturum and self.sayfalar.currentIndex() == 0:
             return
         self._oturum_yukle(sid)
@@ -1233,15 +1630,21 @@ class AnaPencere(QMainWindow):
         if oge is None:
             return
         sid = oge.data(Qt.ItemDataRole.UserRole)
+        if not sid:
+            return
         menu = QMenu(self)
         eylem_ad = menu.addAction("Yeniden adlandır")
-        eylem_sil = menu.addAction("Sil")
+        eylem_sil = menu.addAction("Sohbeti ve bağlı hafızayı sil")
         secim = menu.exec(self.gecmis.viewport().mapToGlobal(pozisyon))
         if secim is eylem_ad:
             yeni, tamam = QInputDialog.getText(self, "Yeniden adlandır", "Yeni başlık:",
                                                text=self.oturumlar.baslik_al(sid))
             if tamam and yeni.strip():
-                self.oturumlar.yeniden_adlandir(sid, yeni.strip())
+                try:
+                    self.oturumlar.yeniden_adlandir(sid, yeni.strip())
+                except OSError as exc:
+                    self.toast.goster(str(exc),hata=True)
+                    return
                 self._gecmis_yenile()
                 if sid == self.aktif_oturum:
                     self.baslik_etiketi.setText(yeni.strip())
@@ -1249,14 +1652,44 @@ class AnaPencere(QMainWindow):
             if self.dusunuyor and sid == self._akis_oturum:
                 self.toast.goster("Cevap verilirken bu sohbet silinemez", hata=True)
                 return
-            if self._soru_kutusu("Sohbeti sil", "Bu sohbet kalıcı olarak silinecek.",
-                                 self.oturumlar.baslik_al(sid), "Sil", "Vazgeç"):
-                self.oturumlar.sil(sid)
-                if sid == self.aktif_oturum:
-                    self._yeni_sohbet()
-                self._gecmis_yenile()
+            if sid in self._silinen_bekleyen:
+                return
+            if self._soru_kutusu("Sohbeti sil", "Sohbet ve ona bağlı öğrenilmiş bilgiler silinecek.",
+                                 "Eski kimliksiz hafıza kayıtları artık cevaplarda kullanılmayacak. "
+                                 "İşlem günlüğü ayrı tutulur. " + self.oturumlar.baslik_al(sid), "Sil", "Vazgeç"):
+                self._silinen_bekleyen.add(sid)
+                self.ai.hafiza_islemi(sid, self.sig_hafiza_silindi.emit,
+                                     lambda hata: self.sig_hafiza_hata.emit(sid, hata))
+
+    def _hafiza_silme_hatasi(self, sid, hata):
+        self._silinen_bekleyen.discard(sid)
+        self.toast.goster(hata, hata=True)
+
+    def _hafiza_silindi(self, sid):
+        if not sid:
+            self.toast.goster("Eski kimliksiz hafıza temizlendi.")
+            self._hafiza_yenile()
+            return
+        try:
+            self.oturumlar.sil(sid)
+        except OSError as e:
+            self.toast.goster(f"Sohbet dosyası silinemedi: {e}", hata=True)
+            return
+        finally:
+            self._silinen_bekleyen.discard(sid)
+        if sid == self.aktif_oturum:
+            self._yeni_sohbet()
+        self._gecmis_yenile()
+        self.toast.goster("Sohbet ve bağlı hafıza silindi.")
+
+    def _eski_hafizayi_sil(self):
+        if self._soru_kutusu("Eski hafızayı temizle", "Sohbet kimliği olmayan eski anılar silinsin mi?",
+                             "Eski profil kayıtlarında elle ekleme ve sohbet kaynağı ayırt edilemiyor; bunlar da silinir. "
+                             "Yeni sohbetlere bağlı kayıtlar ve yeni sürümde elle girilen bilgiler korunur.", "Sil"):
+            self.ai.hafiza_islemi("", self.sig_hafiza_silindi.emit, self.sig_bildirim.emit, eski=True)
 
     def _yeni_sohbet(self):
+        self.hata_dugmesi.hide()
         self.aktif_oturum = None
         self._mesajlari_temizle()
         self.icerik_yigini.setCurrentIndex(0)
@@ -1268,6 +1701,7 @@ class AnaPencere(QMainWindow):
         self.giris.setFocus()
 
     def _oturum_yukle(self, sid: str):
+        self.hata_dugmesi.hide()
         self.aktif_oturum = sid
         self._sayfa_goster(0)
         self._mesajlari_temizle()
@@ -1277,7 +1711,7 @@ class AnaPencere(QMainWindow):
         govde = self.kaydirma.widget()
         govde.setUpdatesEnabled(False)
         for m in self.oturumlar.mesajlar(sid)[-EKRANDA_MAKS_MESAJ:]:
-            self._mesaj_ekle(m.get("text", ""), bool(m.get("is_ai")))
+            self._mesaj_ekle(m.get("text", ""), bool(m.get("is_ai")), animasyon=False)
         # Bu sohbet için cevap hâlâ yazılıyorsa canlı balonu yeniden oluştur
         if self.dusunuyor and self._akis_oturum == sid:
             gorunen = dusunceyi_temizle(self._akis_metin) or "_Düşünüyor…_"
@@ -1296,9 +1730,11 @@ class AnaPencere(QMainWindow):
     # ============================================================
     # MESAJ ALANI
     # ============================================================
-    def _mesaj_ekle(self, metin: str, ai_mi: bool, akiyor: bool = False) -> MesajSatiri:
+    def _mesaj_ekle(self, metin: str, ai_mi: bool, akiyor: bool = False, animasyon=True) -> MesajSatiri:
         satir = MesajSatiri(metin, ai_mi, akiyor)
         self.mesaj_duzeni.insertWidget(self.mesaj_duzeni.count() - 1, satir)
+        if animasyon:
+            ui.belirme(satir)
         return satir
 
     def _mesajlari_temizle(self):
@@ -1322,6 +1758,19 @@ class AnaPencere(QMainWindow):
     # MESAJ GÖNDERME VE CANLI AKIŞ
     # ============================================================
     def _gonder(self, hazir_metin=None, sesli: bool = False):
+        if getattr(self.ai, "otonom_sahibi", None):
+            self.toast.goster("Otonom çalışma sürüyor. Önce ilgili panelden durdur.")
+            return
+        metin = hazir_metin if isinstance(hazir_metin, str) else self.giris.toPlainText()
+        if self.dusunuyor and metin.strip().lower() in {"dur", "durdur", "iptal", "vazgeç"}:
+            self._gorevi_durdur()
+            return
+        if self.aktif_oturum in self._silinen_bekleyen:
+            self.toast.goster("Bu sohbetin hafızası siliniyor.")
+            return
+        if self.aktif_oturum and yasam.silindi(self.aktif_oturum):
+            self.toast.goster("Bu sohbet silinmek üzere işaretlendi. Silmeyi yeniden deneyin veya yeni sohbet açın.", hata=True)
+            return
         if not self.ai.hazir:
             self.toast.goster("Yapay zeka henüz yüklenmedi, lütfen bekle…", hata=True)
             return
@@ -1333,20 +1782,29 @@ class AnaPencere(QMainWindow):
         mesaj = metin.strip()
         if not mesaj:
             return
+        self.hata_dugmesi.hide()
 
         self._sayfa_goster(0)
         if self.aktif_oturum is None:
-            self.aktif_oturum = self.oturumlar.yeni_oturum(mesaj)
+            try:
+                self.aktif_oturum = self.oturumlar.yeni_oturum(mesaj)
+            except OSError as exc:
+                self.toast.goster(str(exc),hata=True)
+                return
             self.baslik_etiketi.setText(self.oturumlar.baslik_al(self.aktif_oturum))
             self._gecmis_yenile()
         self.icerik_yigini.setCurrentIndex(1)
         sid = self.aktif_oturum
 
+        try:
+            self.oturumlar.mesaj_ekle(sid, "Sen", mesaj, False)
+        except OSError as exc:
+            self.toast.goster(str(exc),hata=True)
+            return
         if not sesli and hazir_metin is None:
             self.giris.clear()       # yazılı taslak, sesli mesajla silinmesin
         self._alta_yapis = True
         self._mesaj_ekle(mesaj, ai_mi=False)
-        self.oturumlar.mesaj_ekle(sid, "Sen", mesaj, False)
         gecmis = self.oturumlar.mesajlar(sid)[:-1]   # şimdi yazılan mesaj hariç
 
         # Canlı cevap balonu
@@ -1357,16 +1815,18 @@ class AnaPencere(QMainWindow):
         self._akis_satiri = self._mesaj_ekle("_Düşünüyor._", True, akiyor=True)
 
         self.dusunuyor = True
+        self.gorev_karti.baslat()
         self._durum("dusunuyor", "Düşünüyor…")
         self._gonder_dugmesi_guncelle()
         self._flush.start()
-        self._nokta_z.start()
+        if not ui.AZ_HAREKET:
+            self._nokta_z.start()
 
         # Sesli cevap: mikrofonla geldiyse ya da "her cevabı sesli oku" açıksa
         self._son_sesli = sesli
         sesli_cevap = bool(self.ses_hazir and self.ses.cikis_hazir and (sesli or self.ayar_ses_cevap))
         if self.ses_hazir:
-            self.ses.yanit_basladi(eylem=arac_secici.eylem_mesaji_mi(mesaj), sesli_cevap=sesli_cevap)
+            self.ses.yanit_basladi(eylem=False, sesli_cevap=sesli_cevap)
 
         self.ai.sor(
             mesaj, gecmis,
@@ -1374,9 +1834,26 @@ class AnaPencere(QMainWindow):
             on_cevap=lambda yanit: self.sig_cevap.emit(yanit, sid),
             on_hata=lambda hata: self.sig_hata.emit(hata, sid),
             ses_modu=sesli_cevap,
+            oturum_id=sid,
+            on_ilerleme=lambda baslik, detay: self.sig_ilerleme.emit(sid, baslik, detay),
         )
 
+    def _ilerleme_geldi(self, sid, baslik, detay):
+        if self.dusunuyor and not self._iptal_ediliyor and sid == self._akis_oturum:
+            self.is_akisi.olay(baslik + (" · " + detay if detay else ""))
+            self.gorev_karti.guncelle("calisiyor", baslik, detay)
+            self.gorev_karti.setVisible(self.aktif_oturum == sid)
+
+    def _ses_seviyesi_guncelle(self):
+        giris = getattr(self.ses, "giris", None)
+        mik = getattr(giris, "mik", None)
+        aktif = bool(mik and mik.acik)
+        self.ses_dalgasi.seviye_ayarla(getattr(mik, "seviye", 0.0), aktif)
+        self.mikrofon_durumu.setText("Mikrofon açık" if aktif else "Mikrofon kapalı")
+
     def _token_geldi(self, token: str):
+        if self._iptal_ediliyor or not self.dusunuyor:
+            return
         self._token_tamponu.append(token)
         if self.ses_hazir:
             self.ses.token_ver(token)
@@ -1400,16 +1877,19 @@ class AnaPencere(QMainWindow):
         self._akis_satiri.metni_ayarla("_Düşünüyor" + "." * (self._nokta + 1) + "_")
 
     def _akisi_bitir(self):
+        self.gorev_karti.hide()
         self._flush.stop()
         self._nokta_z.stop()
         self._token_tamponu.clear()
         self.dusunuyor = False
+        self._iptal_ediliyor = False
         self._akis_oturum = None
         self._akis_metin = ""
         self._bosta_durumunu_goster()
         self._gonder_dugmesi_guncelle()
 
     def _cevap_geldi(self, yanit: str, sid: str):
+        self.is_akisi.olay("Görev yanıtı hazır. Sonuç ayrıntıları sohbette.")
         if self.ses_hazir:
             self.ses.yanit_bitti(dusunceyi_temizle(yanit))
         yanit = dusunceyi_temizle(yanit) or "(Boş cevap)"
@@ -1417,7 +1897,10 @@ class AnaPencere(QMainWindow):
         self._akis_satiri = None
         self._akisi_bitir()
 
-        self.oturumlar.mesaj_ekle(sid, "MFY AI", yanit, True)
+        try:
+            self.oturumlar.mesaj_ekle(sid, "MFY AI", yanit, True)
+        except OSError as exc:
+            self.toast.goster('Yanıt ekranda; diske kaydedilemedi. '+str(exc),hata=True)
         if self.aktif_oturum == sid:
             if satir is not None:
                 try:
@@ -1429,6 +1912,7 @@ class AnaPencere(QMainWindow):
             self._mesaj_ekle(yanit, True)
 
     def _hata_geldi(self, hata: str, sid: str):
+        self.is_akisi.olay("Görev hatası: " + hata[:300])
         if self.ses_hazir:
             self.ses.yanit_iptal()
         satir = self._akis_satiri
@@ -1436,6 +1920,8 @@ class AnaPencere(QMainWindow):
         self._akisi_bitir()
         metin = f"**Hata:** {hata}"
         if self.aktif_oturum == sid:
+            self._hatali_metin = next((m["text"] for m in reversed(self.oturumlar.mesajlar(sid)) if not m.get("is_ai")), "")
+            self.hata_dugmesi.setVisible(bool(self._hatali_metin))
             if satir is not None:
                 try:
                     satir.metni_ayarla(metin)
@@ -1446,6 +1932,15 @@ class AnaPencere(QMainWindow):
                 self._mesaj_ekle(metin, True)
         self.toast.goster("Bir hata oluştu", hata=True)
 
+    def _hatali_mesaji_duzenle(self):
+        if self.giris.toPlainText().strip():
+            self.toast.goster("Önce mevcut taslağını gönder veya temizle.")
+            return
+        self.giris.setPlainText(self._hatali_metin)
+        self.giris.setFocus()
+        self.hata_dugmesi.hide()
+        self.toast.goster("Mesajı kontrol edip gönderebilirsin. Önceki işlemler geri alınmadı.")
+
     # ============================================================
     # SESLİ KONUŞMA
     # ============================================================
@@ -1453,25 +1948,28 @@ class AnaPencere(QMainWindow):
         """Ses sistemini (konuşma tanıma + konuşma sesi) ilk kullanımda arka planda yükler."""
         if sonra is not None:
             self._ses_bekleyen.append(sonra)
-        if self.ses_hazir:
+        if self.ses_hazir and self.ses.giris_hazir:
             self._ses_bekleyenleri_calistir()
             return
         if self.ses_yukleniyor:
             return
         self.ses_yukleniyor = True
+        if self.ses:
+            self.ses.kapat()
+        self.ses_hazir = False
         self.toast.goster("Ses sistemi hazırlanıyor… (ilk seferde biraz sürebilir)")
         self.ses = SesYoneticisi(ses=self.ayar_ses, seviye=self.ayar_ses_seviye / 100.0,
                                  mikrofon=self.ayar_mikrofon, kulaklik=self.ayar_kulaklik)
         self.ses.on_durum = self.sig_ses_durum.emit
-        self.ses.on_metin = self.sig_ses_metin.emit
+        self.ses.on_komut = self.sig_ses_metin.emit
         self.ses.on_bilgi = self.sig_ses_bilgi.emit
         self.ses.on_hata = self.sig_ses_hata.emit
         self.ses.on_hazir = self.sig_ses_hazir.emit
-        self.ses.on_eller_serbest = self.sig_ses_eller_serbest.emit
+        self.ses.on_asistan = self.sig_ses_asistan.emit
         self.ses.yukle()
 
     def _ses_hazir_oldu(self):
-        self.ses_hazir = True
+        self.ses_hazir = self.ses.giris_hazir or self.ses.cikis_hazir
         self.ses_yukleniyor = False
         if self.ses.giris_hazir and self.ses.cikis_hazir:
             self.toast.goster("Ses sistemi hazır. Mikrofon düğmesine ya da F9'a bas.")
@@ -1486,22 +1984,21 @@ class AnaPencere(QMainWindow):
                 print(f"Ses işi çalıştırılamadı: {e}")
 
     def _ses_hata_geldi(self, metin: str):
-        self.ses_yukleniyor = False
         print(f"🎙️ Ses hatası: {metin}")
         self.toast.goster(metin[:150], hata=True)
 
     def _ses_bilgi_geldi(self, metin: str):
         self.toast.goster(metin)
 
-    def _ses_eller_serbest_degisti(self, acik: bool):
-        self._eller_serbest = acik
-        self.eller_serbest_dugmesi.setChecked(acik)
-        if not acik:
-            self.uyandirma_dugmesi.setChecked(False)
-        if not acik:
-            self.toast.goster("Eller serbest kapandı", hata=True)
+    def _ses_asistan_degisti(self, acik: bool):
+        # Kuyrukta kalmış önceki kapanış bildirimi yeni oturumu kapatmasın.
+        acik = bool(self.ses and self.ses.sesli_asistan)
+        self._sesli_asistan = acik
+        self.asistan_dugmesi.setChecked(acik)
+        self.asistan_dugmesi.setText("Asistanı kapat" if acik else "Sesli asistan")
 
     def _mikrofon_gorunumu(self, aktif: bool):
+        self.mikrofon_durumu.setText("Mikrofon açık" if aktif else "Mikrofon kapalı")
         self.mikrofon_dugmesi.setProperty("aktif", "evet" if aktif else "hayir")
         stil = self.mikrofon_dugmesi.style()
         stil.unpolish(self.mikrofon_dugmesi)
@@ -1511,123 +2008,113 @@ class AnaPencere(QMainWindow):
         """Yapay zeka işi bitince durum rozetini sesli durumla uyumlu göster."""
         if self.ses_hazir and self.ses.konusuyor:
             self._durum("konusuyor", "Konuşuyor…")
-        elif self.ses_hazir and self._eller_serbest and self.ses.dinliyor_mu():
-            self._durum("dinliyor", "Dinliyor…")
+        elif self.ses_hazir and self._sesli_asistan and self.ses.dinliyor_mu():
+            self.ses._bosta_durumu()
         else:
             self._durum("hazir", "Hazır")
 
     def _ses_durum_geldi(self, kod: str, metin: str):
-        self._mikrofon_gorunumu(kod == "dinliyor")
+        self._mikrofon_gorunumu(bool(self.ses and self.ses.dinliyor_mu() and not self.ses._iptal.is_set()))
         self.sustur_dugmesi.setVisible(kod == "konusuyor")
-        if self.dusunuyor and kod in ("hazir", "dinliyor"):
+        if self.dusunuyor and kod in ("hazir", "dinliyor", "bekliyor", "mesgul"):
             self._durum("dusunuyor", "Düşünüyor…")
-        elif kod in ("dinliyor", "cozumluyor", "konusuyor"):
+        elif kod in ("dinliyor", "cozumluyor", "konusuyor", "bekliyor", "mesgul"):
             self._durum(kod, metin)
         elif kod == "hazir" and self.ai.hazir:
             self._durum("hazir", "Hazır")
 
     def _mikrofon_tikla(self):
-        """Mikrofon düğmesi / F9: bir cümle dinler. Dinliyorsa iptal eder, konuşuyorsa susturur."""
+        """F9 / mikrofon: tek komut; çözümleme sürüyorsa tekrar basmak iptal eder."""
         if not self.ai.hazir:
-            self.toast.goster("Yapay zeka henüz yüklenmedi, lütfen bekle…", hata=True)
+            self.toast.goster("Önce yapay zekanın hazır olmasını bekle.")
             return
-        if not self.ses_hazir:
-            self._ses_hazirla(sonra=self._mikrofon_tikla)
+        if self.ses_yukleniyor:
+            self._tek_dinleme_istendi = not self._tek_dinleme_istendi
+            self.toast.goster("Yüklenince tek komut dinlenecek." if self._tek_dinleme_istendi else "Dinleme isteği iptal edildi.")
             return
-        if not self.ses.giris_hazir:
-            self.toast.goster("Konuşma tanıma yüklenemedi. Ayrıntı için terminale bak.", hata=True)
+        if not self.ses_hazir or not self.ses.giris_hazir:
+            self._tek_dinleme_istendi = True
+            self._ses_hazirla(sonra=self._tek_dinlemeyi_baslat)
             return
-        if self._eller_serbest:
-            self.ses.sustur()                 # eller serbest açıkken düğme: konuşan asistanı sustur
+        if self._sesli_asistan:
+            if self.dusunuyor:
+                self.toast.goster("Görevi durdurmak için Esc kullanabilirsin.")
+            else:
+                self.ses.komut_penceresi_ac()
             return
         if self.ses.dinliyor_mu():
             self.ses.dinlemeyi_iptal()
             return
-        if self.ses.konusuyor:
-            self.ses.sustur()
         if self.dusunuyor:
-            self.toast.goster("Asistan hâlâ cevap veriyor, bitince konuşabilirsin.", hata=True)
+            self.toast.goster("Görev tamamlanınca konuşabilirsin.")
             return
+        self.ses.sustur()
         self.ses.dinle()
 
-    def _uyandirma_tikla(self):
-        """'Hey MFY' modu: sürekli dinler, yalnızca seslenince komut alır."""
-        if not self.uyandirma_dugmesi.isChecked():
-            if self.ses is not None:
-                self.ses.uyandirma_ayarla(False)
-            self._eller_serbest = False
-            self.toast.goster("“Hey MFY” kapalı")
+    def _tek_dinlemeyi_baslat(self):
+        if self._tek_dinleme_istendi:
+            self._tek_dinleme_istendi = False
+            if self.ses and self.ses.giris_hazir:
+                self._mikrofon_tikla()
+
+    def _asistan_tikla(self):
+        if not self.asistan_dugmesi.isChecked():
+            if self.ses:
+                self.ses.asistan_ayarla(False)
+            self._sesli_asistan = False
+            self._tek_dinleme_istendi = False
+            self.asistan_dugmesi.setText("Sesli asistan")
             return
         if not self.ai.hazir:
-            self.uyandirma_dugmesi.setChecked(False)
-            self.toast.goster("Yapay zeka henüz yüklenmedi, lütfen bekle…", hata=True)
+            self.asistan_dugmesi.setChecked(False)
+            self.toast.goster("Önce yapay zekanın hazır olmasını bekle.")
             return
-        self.eller_serbest_dugmesi.setChecked(False)      # iki sürekli mod birlikte açık olmaz
-        if not self.ses_hazir:
-            self._ses_hazirla(sonra=self._uyandirma_baslat)
+        self._tek_dinleme_istendi = False
+        if not self.ses_hazir or not self.ses.giris_hazir:
+            self.asistan_dugmesi.setText("Hazırlanıyor…")
+            self._ses_hazirla(sonra=self._asistan_baslat)
             return
-        self._uyandirma_baslat()
+        self._asistan_baslat()
 
-    def _uyandirma_baslat(self):
-        if not self.uyandirma_dugmesi.isChecked():
-            return                                        # yükleme sırasında kullanıcı vazgeçti
-        if self.ses is None or not self.ses.giris_hazir:
-            self.uyandirma_dugmesi.setChecked(False)
-            self.toast.goster("Konuşma tanıma yüklenemedi. Ayrıntı için terminale bak.", hata=True)
+    def _asistan_baslat(self):
+        if not self.asistan_dugmesi.isChecked():
             return
-        if self.ses.uyandirma_ayarla(True):
-            self._eller_serbest = True                    # sürekli dinleme açık (susturma, hatırlatma okuma vb. için)
-            ek = "" if self.ayar_kulaklik else " (hoparlör kullanıyorsan kulaklık önerilir)"
-            self.toast.goster("“Hey MFY” dinleniyor: seslenince dinlemeye başlarım" + ek)
-        else:
-            self.uyandirma_dugmesi.setChecked(False)
-
-    def _eller_serbest_tikla(self):
-        if not self.eller_serbest_dugmesi.isChecked():
-            if self.ses is not None:
-                self.ses.eller_serbest_ayarla(False)
-            self._eller_serbest = False
-            self.toast.goster("Eller serbest kapalı")
-            return
-        if not self.ai.hazir:
-            self.eller_serbest_dugmesi.setChecked(False)
-            self.toast.goster("Yapay zeka henüz yüklenmedi, lütfen bekle…", hata=True)
-            return
-        if not self.ses_hazir:
-            self._ses_hazirla(sonra=self._eller_serbest_baslat)
-            return
-        self._eller_serbest_baslat()
-
-    def _eller_serbest_baslat(self):
-        if not self.eller_serbest_dugmesi.isChecked():
-            return                              # yükleme sırasında kullanıcı vazgeçti
-        if self.ses is None or not self.ses.giris_hazir:
-            self.eller_serbest_dugmesi.setChecked(False)
-            self.toast.goster("Konuşma tanıma yüklenemedi. Ayrıntı için terminale bak.", hata=True)
-            return
-        if self.ses.eller_serbest_ayarla(True):
-            self.uyandirma_dugmesi.setChecked(False)
-            self._eller_serbest = True
-            ek = "" if self.ayar_kulaklik else " (hoparlör kullanıyorsan kulaklık önerilir)"
-            self.toast.goster("Eller serbest açık: seni dinliyorum" + ek)
-        else:
-            self.eller_serbest_dugmesi.setChecked(False)
+        acildi = bool(self.ses and self.ses.giris_hazir and self.ses.asistan_ayarla(True))
+        self._sesli_asistan = acildi
+        self.asistan_dugmesi.setChecked(acildi)
+        self.asistan_dugmesi.setText("Asistanı kapat" if acildi else "Sesli asistan")
+        if acildi:
+            self.toast.goster("Mikrofon açık. “MFY” veya “mefeye” diyerek seslenebilirsin.")
 
     def _sustur(self):
+        sahip = getattr(self.ai, "otonom_sahibi", None)
+        if sahip:
+            sahip.durdur()
         """Esc / ■ düğmesi: konuşan asistanı susturur; tek seferlik dinlemeyi iptal eder."""
+        self._tek_dinleme_istendi = False
+        if self.dusunuyor:
+            self._gorevi_durdur()
         if self.ses is None or not self.ses_hazir:
             return
         if self.ses.konusuyor:
             self.ses.sustur()
-        elif self.ses.dinliyor_mu() and not self._eller_serbest:
+        elif self.ses.dinliyor_mu() and not self._sesli_asistan:
             self.ses.dinlemeyi_iptal()
 
-    def _ses_metin_geldi(self, metin: str):
-        """Mikrofonla söylenip yazıya çevrilen cümle: normal mesaj gibi gönderilir."""
-        self._gonder(metin, sesli=True)
+    def _ses_metin_geldi(self, metin: str, kimlik: str):
+        """Kapatılmış oturumdan Qt kuyruğuna ulaşan komutlar yürütülmez."""
+        if not self.ses or not self.ses.komut_gecerli(kimlik):
+            return
+        try:
+            if metin == "dur":
+                self._sustur()
+            else:
+                self._gonder(metin, sesli=True)
+        finally:
+            self.ses.komut_tamamlandi(kimlik)
 
     def _ses_dolgu(self, kategori: str):
-        if self.ses_hazir and self.ses.cikis_hazir and (self._son_sesli or self.ayar_ses_cevap or self._eller_serbest):
+        if self.ses_hazir and self.ses.cikis_hazir and (self._son_sesli or self.ayar_ses_cevap or self._sesli_asistan):
             self.ses.dolgu_cal(kategori)
 
     # --- ses ayarları ---
@@ -1685,6 +2172,22 @@ class AnaPencere(QMainWindow):
         self._ayar_kaydet_z.start()
 
     def closeEvent(self, olay):
+        anywhere = getattr(self, "anywhere", None)
+        if anywhere:
+            if anywhere.tepsiye_al():
+                olay.ignore()
+                return
+            anywhere.kapat()
+        self.gorsel_sayfasi.iptal()
+        self.kamera_panel.shutdown()
+        self.zamanlama_sayfasi.timer.stop()
+        self.zamanlama_sayfasi.durdur()
+        self.hatirlaticilar_sayfasi._kamera.stop()
+        for panel in (self.is_akisi, self.hatirlaticilar_sayfasi, self.gelistirme_sayfasi):
+            panel.durdur()
+        self._merkez_z.stop()
+        self._ses_seviye_z.stop()
+        self.ai.iptal_et()
         self._flush.stop()
         self._nokta_z.stop()
         if self.ses is not None:
@@ -1698,6 +2201,9 @@ def main():
     uygulama.setApplicationName("MFY AI")
     uygulama.setFont(QFont("Segoe UI", 10))
     pencere = AnaPencere()
+    if sys.platform == "win32":
+        from anywhere import Anywhere
+        pencere.anywhere = Anywhere(pencere)
     pencere.show()
     sys.exit(uygulama.exec())
 

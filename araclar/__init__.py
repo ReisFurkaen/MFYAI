@@ -14,7 +14,7 @@ Her dosya bir konuyu kapsar ve sonunda ARACLAR = [...] listesi tanımlar:
 
 Yeni araç eklemek: ilgili dosyaya @tool fonksiyonunu yaz ve dosyanın sonundaki ARACLAR listesine ekle.
 Yeni bir konu dosyası açmak: bu klasöre yeni .py ekle ve içinde ARACLAR = [...] tanımla; otomatik bulunur.
-Sonra arac_secici.py'deki ilgili gruba aracın adını yaz. (beyin.py'ye dokunmak gerekmez.)
+Araç adı, açıklaması ve şeması otomatik olarak ajan kataloğuna girer; kelime kuralı eklenmez.
 
 Kontrol:  python -m araclar     (hangi dosyada hangi araçlar var, yüklenemeyen / çakışan var mı)
 """

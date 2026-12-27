@@ -6,6 +6,7 @@ MFY AI - Hafıza Yardımcıları
 
 Bu dosya bilerek HAFİFTİR (langchain gerektirmez): arayüz de doğrudan kullanabilir.
 """
+from veri_yollari import veri_yolu
 import os
 import re
 import json
@@ -13,6 +14,8 @@ import threading
 from datetime import datetime
 
 import config
+import gorev
+from hafiza_yasam import yasam
 
 # ------------------------------------------------------------
 # Metin sadeleştirme (Türkçe karakterler -> ASCII, küçük harf)
@@ -53,7 +56,7 @@ class ProfilDeposu:
     MAKS_KAYIT = 200
 
     def __init__(self, yol=None):
-        self.yol = yol or os.path.join(config.PROJE_DIZINI, "profil.json")
+        self.yol = yol or veri_yolu('profil.json')
         self._kilit = threading.RLock()
 
     def _oku(self) -> list:
@@ -71,31 +74,44 @@ class ProfilDeposu:
                 json.dump(veri, f, ensure_ascii=False, indent=2)
             os.replace(gecici, self.yol)
         except OSError:
-            pass
+            raise
 
     def tumu(self) -> list:
-        with self._kilit:
-            return self._oku()
+        with yasam.kilit, self._kilit:
+            silinen = yasam.silinenler()
+            return [k for k in self._oku() if
+                    (not k.get("oturumlar") and (not silinen or k.get("kaynak") == "elle")) or
+                    any(s not in silinen for s in k.get("oturumlar", []))]
 
-    def ekle(self, konu: str, bilgi: str, kaynak: str = "otomatik") -> str:
+    def ekle(self, konu: str, bilgi: str, kaynak: str = "otomatik", oturum_id="") -> str:
         """Döner: 'eklendi' | 'guncellendi' | 'ayni' | 'gecersiz' | 'dolu'"""
         konu, bilgi = (konu or "").strip(), (bilgi or "").strip()
         anahtar = anahtar_uret(konu)
         if not anahtar or not (2 <= len(konu) <= 60) or not (1 <= len(bilgi) <= 300):
             return "gecersiz"
-        with self._kilit:
+        oturum_id = oturum_id or (gorev.aktif().oturum_id if gorev.aktif() else "")
+        with yasam.kilit, self._kilit:
+            if yasam.silindi(oturum_id):
+                return "gecersiz"
             veri = self._oku()
             simdi = datetime.now().strftime("%Y-%m-%d %H:%M")
             for kayit in veri:
                 if kayit.get("anahtar") == anahtar:
                     if sade(kayit.get("bilgi", "")).strip() == sade(bilgi).strip():
+                        if kaynak == "elle":
+                            kayit.update(kaynak="elle", oturumlar=[])
+                        elif oturum_id and kayit.get("kaynak") != "elle":
+                            kayit["oturumlar"] = sorted(set(kayit.get("oturumlar", [])) | {oturum_id})
+                        self._yaz(veri)
                         return "ayni"
                     kayit.update({"konu": konu, "bilgi": bilgi, "zaman": simdi, "kaynak": kaynak})
+                    kayit["oturumlar"] = [oturum_id] if oturum_id else []
                     self._yaz(veri)
                     return "guncellendi"
             if len(veri) >= self.MAKS_KAYIT:
                 return "dolu"
-            veri.append({"anahtar": anahtar, "konu": konu, "bilgi": bilgi, "zaman": simdi, "kaynak": kaynak})
+            veri.append({"anahtar": anahtar, "konu": konu, "bilgi": bilgi, "zaman": simdi, "kaynak": kaynak,
+                         "oturumlar": [oturum_id] if oturum_id else []})
             self._yaz(veri)
             return "eklendi"
 
@@ -112,14 +128,29 @@ class ProfilDeposu:
         """Konu adıyla birebir ya da konu/bilgi içinde geçen kayıtları bulur."""
         anahtar = anahtar_uret(kelime)
         s = sade(kelime).strip()
-        with self._kilit:
-            veri = self._oku()
+        veri = self.tumu()
         tam = [k for k in veri if k.get("anahtar") == anahtar]
         if tam:
             return tam
         if not s:
             return []
         return [k for k in veri if s in k.get("anahtar", "").replace("_", " ") or s in sade(k.get("bilgi", ""))]
+
+    def oturum_sil(self, sid):
+        with yasam.kilit, self._kilit:
+            yeni = []
+            for k in self._oku():
+                kaynaklar = k.get("oturumlar", [])
+                if sid in kaynaklar:
+                    k["oturumlar"] = [s for s in kaynaklar if s != sid]
+                    if not k["oturumlar"]:
+                        continue
+                yeni.append(k)
+            self._yaz(yeni)
+
+    def eski_otomatik_sil(self):
+        with yasam.kilit, self._kilit:
+            self._yaz([k for k in self._oku() if k.get("oturumlar") or k.get("kaynak") == "elle"])
 
     def metin(self, maks_karakter: int = 1500) -> str:
         """Modelin prompt'una konacak profil metni (en yeni bilgiler önceliklidir)."""

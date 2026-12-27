@@ -13,6 +13,7 @@ GÜVEN MODU (config.py içinde  GUVEN_MODU = "siki" | "dengeli" | "rahat",  vars
 Ek korumalar: yazma/silme yalnızca kullanıcı klasörü içinde, sistem ve proje klasörleri korunur,
 çalıştırılabilir dosya türleri engellenir, her araç çağrısı audit_log.jsonl dosyasına kaydedilir.
 """
+from veri_yollari import veri_yolu
 import os
 import re
 import json
@@ -22,6 +23,9 @@ import functools
 from datetime import datetime
 
 import config
+import gorev
+import olcumler
+from arac_sonucu import AracSonucu, coz
 
 GUVEN_MODU = str(getattr(config, "GUVEN_MODU", "dengeli")).lower()
 if GUVEN_MODU not in ("siki", "dengeli", "rahat", "sinirsiz"):
@@ -33,7 +37,7 @@ SINIRSIZ = GUVEN_MODU == "sinirsiz"
 
 EV = os.path.abspath(os.path.expanduser("~"))
 PROJE = os.path.abspath(config.PROJE_DIZINI)
-LOG_YOLU = os.path.join(PROJE, "audit_log.jsonl")
+LOG_YOLU = veri_yolu('audit_log.jsonl')
 
 RED_MESAJI = ("Kullanıcı bu işlemi REDDETTİ. İşlem YAPILMADI; bunu kullanıcıya bildir ve ısrar etme.")
 
@@ -88,10 +92,13 @@ def onay_gerekli_mi(seviye: int) -> bool:
 
 def onay_iste(baslik: str, ayrintilar: str = "", seviye: int = 2) -> bool:
     """Seviyeye ve güven moduna göre kullanıcıya sorar. True: devam edilebilir."""
+    gorev.kontrol()
     if not onay_gerekli_mi(seviye):
         return True
     uyari = "\n\n⚠️ Bu işlem geri alınamayabilir veya sistemi etkileyebilir." if seviye >= 3 else ""
-    return bool(_onay_kaynagi(f"{baslik}\n\n{ayrintilar}".strip() + uyari))
+    cevap = bool(_onay_kaynagi(f"{baslik}\n\n{ayrintilar}".strip() + uyari))
+    gorev.kontrol()
+    return cevap
 
 
 # ------------------------------------------------------------
@@ -174,7 +181,7 @@ def yol_coz(yol: str) -> str:
 
 def altinda_mi(yol: str, kok: str) -> bool:
     try:
-        return os.path.commonpath([os.path.abspath(yol), os.path.abspath(kok)]) == os.path.abspath(kok)
+        return os.path.commonpath([os.path.normcase(os.path.realpath(yol)), os.path.normcase(os.path.realpath(kok))]) == os.path.normcase(os.path.realpath(kok))
     except ValueError:
         return False
 
@@ -201,7 +208,7 @@ def degisiklige_acik_mi(yol: str):
     """(izin_var_mi, neden). Yazma/silme/taşıma için yolun güvenli olup olmadığını denetler."""
     if SINIRSIZ:
         return True, ""
-    yol = os.path.abspath(yol)
+    yol = os.path.realpath(yol)
     if not altinda_mi(yol, EV):
         return False, "Yalnızca kullanıcı klasörü içinde değişiklik yapılabilir."
     if yol == EV:
@@ -245,16 +252,30 @@ def izlemeli(fonksiyon, ad: str):
     """Bir aracın her çağrısını (ne zaman, hangi parametreyle, ne sonuç) günlüğe yazan sarmalayıcı."""
     @functools.wraps(fonksiyon)
     def sarmal(*args, **kwargs):
+        gorev.kontrol()
         baslangic = time.time()
         sonuc, hata = None, None
         try:
-            sonuc = fonksiyon(*args, **kwargs)
-            return sonuc
+            sonuc = coz(fonksiyon(*args, **kwargs), arac=ad)
+            if sonuc.durum == "reddedildi" and gorev.aktif() is not None:
+                gorev.aktif().durma_nedeni = "İşlem onayı reddedildi; görev durduruldu."
+                gorev.aktif().iptal.set()
+        except gorev.GorevIptal:
+            sonuc = AracSonucu("belirsiz", "İşlem sırasında iptal edildi; kısmi etki oluşmuş olabilir.")
+            raise
         except Exception as e:
             hata = repr(e)
-            raise
+            sonuc = AracSonucu("hata", f"{type(e).__name__}: {e}")
         finally:
-            kaydet(ad, kwargs if kwargs else {"args": args}, sonuc, hata, time.time() - baslangic)
+            if sonuc is not None and gorev.aktif() is not None:
+                gorev.aktif().sonuclar.append((ad, sonuc))
+            kaydet(ad, kwargs if kwargs else {"args": args},
+                   sonuc.json() if sonuc else None, hata, time.time() - baslangic)
+            if ad in {"ekrani_incele", "ekranda_bul", "tarifle_tikla", "fare_tikla", "ogeye_tikla"}:
+                olcumler.kaydet("ekran", (time.time() - baslangic) * 1000,
+                                basarili=sonuc is not None and sonuc.durum not in {"hata", "reddedildi"})
+        gorev.kontrol()
+        return sonuc.json()
     sarmal._izlemeli = True
     return sarmal
 

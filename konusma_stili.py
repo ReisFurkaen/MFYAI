@@ -11,7 +11,6 @@ Bu dosya bilerek HAFİFTİR (ağır bağımlılık yok).
 """
 import re
 import random
-import difflib
 
 _TR_TABLO = str.maketrans({
     "ç": "c", "Ç": "c", "ğ": "g", "Ğ": "g", "ı": "i", "İ": "i", "I": "i",
@@ -125,44 +124,6 @@ KESME_CUMLESI = "Gerisini ekrana yazdım."
 def dolgu_sec(kategori: str, son=None) -> str:
     secenekler = [d for d in DOLGU.get(kategori, []) if d != son] or DOLGU.get(kategori, [""])
     return random.choice(secenekler)
-
-
-# ============================================================
-# UYANDIRMA KELİMESİ: "Hey MFY" (okunuşu "mefeye")
-# ============================================================
-_HEY = {"hey", "hay", "hei", "hej", "ey", "heyy", "he", "hi", "ay"}
-_UYANDIRMA_HEDEFLERI = ("mefeye", "mfy", "emefeye")
-
-
-def uyandirma_ayikla(metin: str, esik_hey: float = 0.67, esik_yok: float = 0.85):
-    """
-    Cümle 'Hey MFY' ile (Whisper'ın 'mefeye', 'mefiye', 'em ef ye' gibi yazımları dahil) başlıyor mu?
-    Döner: (bulundu_mu, kalan_komut). 'Hey MFY, sesi kıs' -> (True, 'sesi kıs')
-    esik_hey: 'hey' ile başlıyorsa gereken benzerlik (düşürürsen daha kolay tetiklenir)
-    """
-    jetonlar = []
-    for ham in (metin or "").split():
-        norm = re.sub(r"[^a-z0-9]", "", sade(ham))
-        if norm:
-            jetonlar.append((ham, norm))
-    if not jetonlar:
-        return False, ""
-    hey_var = jetonlar[0][1] in _HEY
-    bas = 1 if hey_var else 0
-    esik = esik_hey if hey_var else esik_yok
-    en_iyi_oran, en_iyi_n = 0.0, 0
-    for n in range(1, 5):
-        parca = jetonlar[bas:bas + n]
-        if len(parca) < n:
-            break
-        aday = "".join(p[1] for p in parca)
-        oran = max(difflib.SequenceMatcher(None, aday, h).ratio() for h in _UYANDIRMA_HEDEFLERI)
-        if oran > en_iyi_oran:
-            en_iyi_oran, en_iyi_n = oran, n
-    if en_iyi_oran < esik:
-        return False, ""
-    kalan = " ".join(h for h, _ in jetonlar[bas + en_iyi_n:]).strip(" ,.;:!?-–")
-    return True, kalan
 
 
 # ============================================================

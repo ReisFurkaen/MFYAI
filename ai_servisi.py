@@ -15,6 +15,9 @@ Arayüz bunları kendi ana thread'ine aktarmaktan sorumludur.
 import re
 import threading
 import traceback
+import gorev
+import time
+import olcumler
 
 from langchain_core.callbacks import BaseCallbackHandler
 
@@ -45,13 +48,37 @@ def dusunceyi_temizle(metin: str) -> str:
 class _AkisCallback(BaseCallbackHandler):
     """Modelden gelen her token'ı, o an aktif olan isteğin akış fonksiyonuna iletir."""
 
-    def __init__(self, servis):
-        self._servis = servis
+    raise_error = True
+
+    def __init__(self, istek, akis):
+        self.istek = istek
+        self.akis = akis
+        self.baslangic = time.monotonic()
+        self.ilk_token = False
+
+    def on_chat_model_start(self, *args, **kwargs):
+        self.istek.kontrol()
+
+    def on_llm_start(self, *args, **kwargs):
+        self.istek.kontrol()
+
+    def on_tool_start(self, *args, **kwargs):
+        self.istek.kontrol()
+        ad = (args[0] or {}).get("name", "") if args and isinstance(args[0], dict) else ""
+        self.istek.bildir("İşlem yürütülüyor", ad)
+        self.akis = None  # Araçlı yanıtın nihai sonucu doğrulanmadan başarı metni yayınlanmaz.
+
+    def on_tool_end(self, *args, **kwargs):
+        self.istek.bildir("Sonuç değerlendiriliyor", "Araç yanıtı alındı; sonuç hazırlanıyor.")
 
     def on_llm_new_token(self, token: str, **kwargs):
-        akis = self._servis._akis_fonksiyonu
-        if akis and token:
-            akis(token)
+        self.istek.kontrol()
+        if token:
+            if not self.ilk_token:
+                self.ilk_token = True
+                olcumler.kaydet("ilk_token", (time.monotonic() - self.baslangic) * 1000)
+            if self.akis:
+                self.akis(token)
 
 
 class AIServisi:
@@ -59,9 +86,45 @@ class AIServisi:
         self.backend = None          # beyin modülü
         self.hazir = False
         self.yukleme_hatasi = None
-        self._akis_fonksiyonu = None
         self._onay_fonksiyonu = None
         self._bildirim_fonksiyonu = None
+        self._kilit = threading.RLock()
+        self._istek = None
+        self._yukleniyor = False
+
+    @property
+    def mesgul(self):
+        with self._kilit:
+            return self._istek is not None
+
+    @property
+    def iptal_istendi(self):
+        with self._kilit:
+            return bool(self._istek and self._istek.iptal.is_set())
+
+    def iptal_et(self):
+        with self._kilit:
+            if self._istek is None:
+                return False
+            self._istek.iptal.set()
+            return True
+
+    def hafizayi_yeniden_yukle(self):
+        if self.backend:
+            threading.Thread(target=self.backend.hafiza_baslat, daemon=True).start()
+
+    def hafiza_islemi(self, sid, on_bitti, on_hata, eski=False):
+        def isci():
+            try:
+                import beyin
+                if eski:
+                    beyin.eski_hafizayi_temizle()
+                else:
+                    beyin.sohbet_hafizasini_sil(sid)
+                on_bitti(sid)
+            except Exception as e:
+                on_hata(f"Hafıza silinemedi; işlem yeniden denenebilir: {e}")
+        threading.Thread(target=isci, daemon=True).start()
 
     # ------------------------------------------------------------
     # Bildirim (asistanın kendiliğinden verdiği haberler: "Öğrendim: ...", ileride hatırlatmalar vb.)
@@ -85,6 +148,10 @@ class AIServisi:
     # Yükleme
     # ------------------------------------------------------------
     def yukle(self, on_hazir, on_hata):
+        with self._kilit:
+            if self._yukleniyor:
+                return
+            self._yukleniyor = True
         threading.Thread(target=self._yukle_is, args=(on_hazir, on_hata), daemon=True).start()
 
     def _yukle_is(self, on_hazir, on_hata):
@@ -97,24 +164,23 @@ class AIServisi:
             if self._bildirim_fonksiyonu is not None:
                 beyin.bildirim_fonksiyonu = self._bildirim_fonksiyonu
 
-            # Gerçek zamanlı akışı aç (model desteklemiyorsa sessizce normal devam eder)
-            try:
-                beyin.llm.streaming = True
-                beyin.llm.callbacks = [_AkisCallback(self)]
-            except Exception:
-                pass
-
+            beyin.baslat()
+            self.yukleme_hatasi = None
             self.hazir = True
             on_hazir()
+            self.hafizayi_yeniden_yukle()
         except Exception as e:
             self.yukleme_hatasi = str(e)
             print(traceback.format_exc())
             on_hata(str(e))
+        finally:
+            with self._kilit:
+                self._yukleniyor = False
 
     # ------------------------------------------------------------
     # Soru sorma
     # ------------------------------------------------------------
-    def sor(self, mesaj, gecmis, on_token, on_cevap, on_hata, ses_modu=False):
+    def sor(self, mesaj, gecmis, on_token, on_cevap, on_hata, ses_modu=False, oturum_id="", on_ilerleme=None, on_sonuc=None, on_rapor=None):
         """
         mesaj  : kullanıcının yeni mesajı
         gecmis : bu sohbetteki önceki mesajlar [{"sender","text","is_ai"}, ...]
@@ -123,18 +189,59 @@ class AIServisi:
         """
         if not self.hazir:
             on_hata("Yapay zeka henüz hazır değil.")
-            return
+            return False
+        with self._kilit:
+            if self._istek is not None:
+                on_hata("Önceki görev hâlâ çalışıyor veya durduruluyor.")
+                return False
+            istek = gorev.Gorev(oturum_id=oturum_id, on_ilerleme=on_ilerleme)
+            istek.on_sonuc = on_sonuc
+            istek.on_rapor = on_rapor
+            from gorev_kaydi import kaydet
+            istek.checkpoint = kaydet
+            self._istek = istek
         threading.Thread(target=self._sor_is,
-                         args=(mesaj, gecmis, on_token, on_cevap, on_hata, ses_modu),
+                         args=(mesaj, gecmis, on_token, on_cevap, on_hata, ses_modu, istek),
                          daemon=True).start()
+        return True
 
-    def _sor_is(self, mesaj, gecmis, on_token, on_cevap, on_hata, ses_modu=False):
-        self._akis_fonksiyonu = on_token
+    def _sor_is(self, mesaj, gecmis, on_token, on_cevap, on_hata, ses_modu, istek):
+        hata, cevap = None, None
+        baslangic = time.monotonic()
         try:
-            cevap = self.backend.yapay_zekaya_sor(mesaj, gecmis, ses_modu=ses_modu)
-            on_cevap(dusunceyi_temizle(cevap))
+            cevap = self.backend.yapay_zekaya_sor(
+                mesaj, gecmis, ses_modu=ses_modu, oturum_id=istek.oturum_id, istek=istek,
+                callbacks=[_AkisCallback(istek, None)])
+            istek.kontrol()
+        except gorev.GorevIptal:
+            cevap = istek.ozet()
         except Exception as e:
-            print(traceback.format_exc())
-            on_hata(str(e))
+            if istek.iptal.is_set():
+                cevap = istek.ozet()
+            else:
+                print(traceback.format_exc())
+                hata = str(e)
         finally:
-            self._akis_fonksiyonu = None
+            if istek.ajan_durumu:
+                if istek.iptal.is_set():istek.ajan_durumu['sonuc']='iptal'
+                elif hata:istek.ajan_durumu['sonuc']='hata'
+                try:istek.kaydet()
+                except OSError as exc:
+                    hata = (hata+'; ' if hata else '')+str(exc)
+            with self._kilit:
+                self._istek = None
+            olcumler.kaydet("gorev", (time.monotonic() - baslangic) * 1000,
+                            basarili=hata is None and not istek.iptal.is_set())
+        if getattr(istek,'on_rapor',None):
+            from copy import deepcopy
+            rapor=deepcopy(istek.ajan_durumu)
+            rapor['sonuc']='iptal' if istek.iptal.is_set() else ('hata' if hata else istek.ajan_sonuc or 'engelli')
+            istek.on_rapor(rapor)
+        if hata is not None:
+            on_hata(hata)
+        else:
+            if getattr(istek, "on_sonuc", None):
+                durum = getattr(istek, 'ajan_sonuc', None)
+                devam = not istek.iptal.is_set() and (durum in ('tamam','yanit') if durum else all(s.durum in {"basarili", "bilgi"} for _, s in istek.sonuclar))
+                istek.on_sonuc(dusunceyi_temizle(cevap), devam)
+            on_cevap(dusunceyi_temizle(cevap))

@@ -11,6 +11,7 @@ Kurulum:  pip install pocket-tts-turkish sounddevice
 import queue
 import threading
 import time
+import olcumler
 
 try:
     import numpy as np
@@ -282,6 +283,8 @@ class SesCikisi:
             self._yaz(akis, dizi[i:i + adim])
 
     def _cal_metin(self, akis, metin, duygu, nesil):
+        baslangic = time.monotonic()
+        ilk = True
         kwargs = {"voice": self.ses}
         if duygu:
             kwargs["emotion"] = duygu
@@ -294,6 +297,9 @@ class SesCikisi:
                         kesildi = True
                         break
                     self._yaz(akis, parca)
+                    if ilk:
+                        olcumler.kaydet("tts_ilk_parca", (time.monotonic() - baslangic) * 1000)
+                        ilk = False
             finally:
                 kapat = getattr(uretec, "close", None)
                 if kapat:

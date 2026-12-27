@@ -2,9 +2,17 @@
 /mfy_chroma_db/
 /calisma_alani/
 /.venv/
+/.venv-runtime/
+/venv/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+credentials*.json
+client_secret*.json
 
 # Python / development tools
 __pycache__/
@@ -13,6 +21,15 @@ __pycache__/
 /.vscode/
 /.pytest_cache/
 /.ruff_cache/
+/.mypy_cache/
+.coverage*
+/htmlcov/
+*.log
+*.tmp
+*.bak
+*.backup
+Thumbs.db
+.DS_Store
 /build/
 /dist/
 *.egg-info/
@@ -21,9 +38,12 @@ __pycache__/
 /chat_sessions.json
 /profil.json
 /ai_settings.json
+/zamanlanan_gorevler.json
 /hatirlaticilar.json
 /audit_log.jsonl*
-/*.json.tmp
+/silinen_oturumlar.json
+/olcumler.jsonl*
+/.ui_review.png
 
 # Historical copies and local publication staging
 /eski_araclar/
@@ -31,3 +51,13 @@ __pycache__/
 /sinirsiz_yama.py
 /tasima_yap.py
 /.public-release/
+
+# Local models and personal gesture calibration
+/models/
+kamera_profili.json
+goz_profili.json
+
+# Local recovery state
+/*.json.bak*
+/gorev_kayitlari/
+/gelistirme_calisma/

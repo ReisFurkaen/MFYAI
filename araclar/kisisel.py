@@ -91,8 +91,28 @@ def _yaz(veri: list):
         with open(gecici, "w", encoding="utf-8") as f:
             json.dump(veri, f, ensure_ascii=False, indent=2)
         os.replace(gecici, DOSYA)
-    except OSError:
-        pass
+    except OSError as e:
+        raise OSError("Hatırlatıcı kaydı diske yazılamadı.") from e
+
+
+def hatirlatici_kayitlari():
+    """Arayüz için kilit altında anlık liste."""
+    with _kilit:
+        return sorted(_oku(), key=lambda k: k.get("zaman", ""))
+
+
+def hatirlatici_sil_id(hid):
+    """Arayüz yalnızca seçili kimliği siler; mesaj içinde alt dize aramaz."""
+    with _kilit:
+        kayitlar = _oku()
+        kalan = [k for k in kayitlar if k.get("id") != hid]
+        if len(kalan) == len(kayitlar):
+            return "Hatırlatıcı artık listede değil."
+        _yaz(kalan)
+        zamanlayici = _zamanlayicilar.pop(hid, None)
+        if zamanlayici:
+            zamanlayici.cancel()
+    return "Seçili hatırlatıcı iptal edildi."
 
 
 def _tetikle(hid: str, kacirildi: bool = False):
@@ -114,6 +134,9 @@ def _planla(kayit: dict):
     except (ValueError, KeyError):
         return
     kacirildi = saniye < -30
+    onceki = _zamanlayicilar.pop(kayit["id"], None)
+    if onceki:
+        onceki.cancel()
     zamanlayici = threading.Timer(max(0.0, saniye), _tetikle, args=(kayit["id"], kacirildi))
     zamanlayici.daemon = True
     zamanlayici.start()

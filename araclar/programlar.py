@@ -26,6 +26,9 @@ import win32api
 from langchain.tools import tool
 
 import config
+import sys
+import gorev
+from arac_sonucu import AracSonucu
 import izinler
 from izinler import sade
 from araclar.ortak import NOWINDOW as _NOWINDOW, boyut_metni as _boyut, tk as _tk
@@ -431,7 +434,7 @@ def powershell_calistir(komut: str, zaman_asimi: int = 60) -> str:
     if not izinler.onay_iste("PowerShell komutu çalıştırılacak:", komut[:1200], seviye=3):
         return izinler.RED_MESAJI
     try:
-        sonuc = subprocess.run(
+        sonuc = gorev.sureci_calistir(
             ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
              "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + komut],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -443,7 +446,8 @@ def powershell_calistir(komut: str, zaman_asimi: int = 60) -> str:
             metin = "(komut çıktı üretmedi)"
         if sonuc.returncode != 0:
             metin = f"[Çıkış kodu: {sonuc.returncode}]\n" + metin
-        return metin[:3000] + ("\n...(kesildi)" if len(metin) > 3000 else "")
+        return AracSonucu("hata" if sonuc.returncode else "belirsiz", metin[:3000],
+                          f"Süreç çıkış kodu: {sonuc.returncode}. Komutun hedef etkisi ayrıca doğrulanmalıdır.").json()
     except subprocess.TimeoutExpired:
         return f"Komut {sure} saniyede tamamlanmadığı için durduruldu."
     except Exception as e:
@@ -476,7 +480,7 @@ def yonetici_olarak_calistir(komut: str, zaman_asimi: int = 60) -> str:
         return f"Yönetici yetkisi alınamadı (UAC penceresi reddedilmiş ya da başlatılamadı): {str(e)[:120]}"
     bitis = time.time() + sure
     while time.time() < bitis and not os.path.exists(bitti):
-        time.sleep(0.5)
+        gorev.bekle(0.5)
     if not os.path.exists(bitti):
         return f"Komut {sure} saniyede bitmedi (arka planda çalışmaya devam ediyor olabilir)."
     try:
@@ -492,21 +496,22 @@ def yonetici_olarak_calistir(komut: str, zaman_asimi: int = 60) -> str:
     return (metin or "(komut çıktı üretmedi)")[:4000]
 
 
-_python_repl = None
-
-
 @tool
 def run_python_code(code: str) -> str:
-    """Bilgisayarda Python kodu çalıştırır ve çıktısını döndürür (sonucu görmek için print kullan). Onay, güven moduna göre istenir."""
-    global _python_repl
-    if getattr(config, "KOD_CALISTIRMA_ONAYI", True):
-        if not izinler.onay_iste("Python kodu çalıştırılacak:", (code or "")[:800], seviye=3):
-            return izinler.RED_MESAJI
+    """Python kodunu ayrı süreçte en fazla 60 saniye çalıştırır (çıktı için print kullan).
+    Çağrılar arasında değişkenler korunmaz. Onay, güven moduna göre istenir."""
+    if not izinler.onay_iste("Python kodu ayrı süreçte çalıştırılacak:", (code or "")[:800], seviye=3):
+        return izinler.RED_MESAJI
     try:
-        if _python_repl is None:
-            from langchain_experimental.utilities import PythonREPL
-            _python_repl = PythonREPL()
-        return _python_repl.run(code)
+        s = gorev.sureci_calistir([sys.executable, "-u", "-c", code], timeout=60,
+                                  text=True, encoding="utf-8", errors="replace", creationflags=_NOWINDOW)
+        return AracSonucu("hata" if s.returncode else "belirsiz",
+                          ((s.stdout or "") + (s.stderr or "") or "(çıktı yok)")[:4000],
+                          f"Python çıkış kodu: {s.returncode}. Hedef etki ayrıca doğrulanmalıdır.").json()
+    except gorev.GorevIptal:
+        raise
+    except subprocess.TimeoutExpired:
+        return AracSonucu("hata", "Python 60 saniyede tamamlanmadı; süreç durduruldu. Kısmi etkiler kalmış olabilir.").json()
     except Exception as e:
         return f"Hata: {e}"
 

@@ -18,8 +18,11 @@ def llm_olustur(saglayici=None, model=None):
         return ChatOpenAI(
             base_url=config.LMSTUDIO_URL,
             api_key="lm-studio",
+            max_tokens=getattr(config,"MODEL_CEVAP_TOKEN",1024),
             model=model or config.LMSTUDIO_MODEL,
             temperature=config.SICAKLIK,
+            timeout=getattr(config, "MODEL_ZAMAN_ASIMI", 45),
+            max_retries=0,
         )
 
     if saglayici == "openai":
@@ -31,6 +34,8 @@ def llm_olustur(saglayici=None, model=None):
             api_key=anahtar,
             model=model or config.OPENAI_MODEL,
             temperature=config.SICAKLIK,
+            timeout=getattr(config, "MODEL_ZAMAN_ASIMI", 45),
+            max_retries=0,
         )
 
     if saglayici == "anthropic":
@@ -45,6 +50,8 @@ def llm_olustur(saglayici=None, model=None):
             api_key=anahtar,
             model=model or config.ANTHROPIC_MODEL,
             temperature=config.SICAKLIK,
+            timeout=getattr(config, "MODEL_ZAMAN_ASIMI", 45),
+            max_retries=0,
             max_tokens=2000,
         )
 
@@ -62,6 +69,8 @@ def llm_olustur(saglayici=None, model=None):
             model=model or getattr(config, "GEMINI_MODEL", "gemini-1.5-flash"),
             google_api_key=anahtar,
             temperature=config.SICAKLIK,
+            timeout=getattr(config, "MODEL_ZAMAN_ASIMI", 45),
+            max_retries=0,
         )
 
     if saglayici == "groq":
@@ -75,6 +84,8 @@ def llm_olustur(saglayici=None, model=None):
             api_key=anahtar,
             model=model or getattr(config, "GROQ_MODEL", "llama-3.3-70b-versatile"),
             temperature=config.SICAKLIK,
+            timeout=getattr(config, "MODEL_ZAMAN_ASIMI", 45),
+            max_retries=0,
         )
 
     raise ValueError(f"Bilinmeyen sağlayıcı: {saglayici}")

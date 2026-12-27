@@ -12,6 +12,7 @@ import os
 import re
 import math
 import time
+import olcumler
 import queue
 import threading
 import collections
@@ -130,6 +131,7 @@ class Mikrofon:
         self._sd = sd_modulu
         self._q = queue.Queue(maxsize=400)
         self._akis = None
+        self.seviye = 0.0
 
     @property
     def acik(self) -> bool:
@@ -145,6 +147,7 @@ class Mikrofon:
 
         def geri_cagri(indata, frames, zaman, durum):
             x = np.array(indata[:, 0], dtype=np.float32, copy=True)
+            self.seviye = min(1.0, float(np.sqrt(np.mean(x*x))) * 8) if x.size else 0.0
             try:
                 self._q.put_nowait(x)
             except queue.Full:
@@ -174,6 +177,7 @@ class Mikrofon:
 
     def kapat(self):
         akis, self._akis = self._akis, None
+        self.seviye = 0.0
         if akis is not None:
             try:
                 akis.stop()
@@ -256,7 +260,7 @@ class SesGirisi:
         onsoz = collections.deque(maxlen=ONSOZ_CERCEVE)
         konusma, konusuyor = [], False
         ardisik, sessiz, gercek = 0, 0, 0
-        baslangic = time.time()
+        baslangic = time.monotonic()
         self.vad.sifirla()
         self.mik.temizle()
 
@@ -269,7 +273,7 @@ class SesGirisi:
         while not iptal.is_set():
             cerceve = self.mik.oku(0.1)
             if cerceve is None:
-                if ilk_zaman_asimi and not konusuyor and time.time() - baslangic > ilk_zaman_asimi:
+                if ilk_zaman_asimi and not konusuyor and time.monotonic() - baslangic > ilk_zaman_asimi:
                     return None
                 continue
             if len(cerceve) != CERCEVE:
@@ -277,8 +281,11 @@ class SesGirisi:
             durum = engel_fn() if engel_fn else None
             if durum == "engel":
                 sifirla()
-                baslangic = time.time()
+                baslangic = time.monotonic()
                 continue
+
+            if ilk_zaman_asimi and not konusuyor and time.monotonic() - baslangic > ilk_zaman_asimi:
+                return None
 
             p = self.vad.olasilik(cerceve)
             siki = durum == "soz_kesme"
@@ -317,6 +324,7 @@ class SesGirisi:
         konusma_suresi = len(ses) / float(ORNEK_HIZI)
         metin = " ".join(p.text.strip() for p in parcalar).strip()
         gecen = time.time() - t0
+        olcumler.kaydet("stt", gecen * 1000, basarili=bool(metin))
         if not parcalar or not metin:
             return "", 0.0, gecen
         guven = math.exp(sum(p.avg_logprob for p in parcalar) / len(parcalar))

@@ -8,25 +8,26 @@ Geri çağırmalar (arka plan iş parçacıklarından çağrılır; arayüz kend
     on_durum(kod, metin)        kod: 'hazir' | 'dinliyor' | 'cozumluyor' | 'konusuyor'
     on_metin(metin)             kullanıcının söylediği (yazıya çevrilmiş) cümle -> arayüz bunu AI'a göndermeli
     on_bilgi(metin) / on_hata(metin)
-    on_eller_serbest(acik)      eller serbest hata nedeniyle kapandıysa
+    on_asistan(acik)           sesli asistan açıldı / kapandı
 
 Arayüzün çağırdıkları:
-    yukle(), dinle(), dinlemeyi_iptal(), eller_serbest_ayarla(bool),
+    yukle(), dinle(), dinlemeyi_iptal(), asistan_ayarla(bool),
     yanit_basladi(eylem, sesli_cevap), token_ver(token), yanit_bitti(metin), yanit_iptal(),
     sustur(), dolgu_cal(kategori), konus_dogrudan(metin), ornek_cal(metin), ayarla(...), kapat()
 """
 import re
 import time
+import olcumler
 import threading
+import uuid
 
 import konusma_stili as KS
+from ses_kapisi import SesKapisi
 
 GUVEN_ESIGI = 0.40          # Altındaki duymalarda "tam duyamadım" der, tahminle işlem yapmaz
 MAKS_CUMLE = 4              # Sesli cevapta en fazla bu kadar cümle okunur, gerisi "ekrana yazdım"
 MAKS_KARAKTER = 420
-UYANDIRMA_MAKS_SN = 8.0      # 'Hey MFY' modunda bundan uzun konuşmalar asistana seslenmiyor sayılır (yazıya bile çevrilmez)
-UYANDIRMA_GUVEN = 0.30       # Altındaki duymalar uyandırma sayılmaz (gürültü/yanlış duyma koruması)
-KOMUT_BEKLEME_SN = 10.0      # Sadece 'Hey MFY' denince komut için beklenen süre
+
 
 
 def _ayar(ad, varsayilan):
@@ -54,14 +55,16 @@ class SesYoneticisi:
         self.on_metin = lambda metin: None
         self.on_bilgi = lambda metin: None
         self.on_hata = lambda metin: None
-        self.on_eller_serbest = lambda acik: None
+        self.on_asistan = lambda acik: None
+        self.on_komut = None
 
         self._kilit = threading.RLock()
         self._iptal = threading.Event()
         self._dinleme_thread = None
-        self._eller_serbest = False          # sürekli dinleme açık mı (eller serbest VEYA Hey MFY modu)
-        self._uyandirma = False              # True ise sürekli dinleme 'Hey MFY' ile kapılanmış
-        self._komut_bitis = 0.0              # 'Hey MFY' denildi, bir sonraki cümle komut kabul edilir (bu zamana kadar)
+        self._sesli_asistan = False
+        self._nesil = 0
+        self._teslimler = {}
+        self._kapi = SesKapisi()
 
         self._yanit_aktif = False
         self._sesli_cevap = False
@@ -75,8 +78,9 @@ class SesYoneticisi:
         self._konusulan_kar = 0
         self._kesildi = False
         self._engel_bitis = 0.0
-        self._gonderim_son = 0.0
         self._son_durum = None
+        self._kesme_yakalandi = False
+        self._uyandirma_onayi = False
 
     # ============================================================
     # Durum
@@ -86,12 +90,8 @@ class SesYoneticisi:
         return bool(self.cikis_hazir and self.cikis.konusuyor)
 
     @property
-    def eller_serbest(self) -> bool:
-        return self._eller_serbest
-
-    @property
-    def uyandirma(self) -> bool:
-        return self._uyandirma and self._eller_serbest
+    def sesli_asistan(self) -> bool:
+        return self._sesli_asistan
 
     def dinliyor_mu(self) -> bool:
         t = self._dinleme_thread
@@ -109,8 +109,15 @@ class SesYoneticisi:
     def _bosta_durumu(self):
         if self.konusuyor:
             self._durum("konusuyor", "Konuşuyor…")
-        elif self.dinliyor_mu():
-            self._durum("dinliyor", "Dinliyor…")
+        elif self._yanit_aktif:
+            self._durum("mesgul", "Görev sürüyor · yalnızca durdurma komutu")
+        elif self._teslimler:
+            self._durum("mesgul", "Komut iletiliyor…")
+        elif self.dinliyor_mu() and not self._iptal.is_set():
+            if not self._sesli_asistan or self._kapi.komut_bekliyor:
+                self._durum("dinliyor", "Komutunu dinliyorum…")
+            else:
+                self._durum("bekliyor", "MFY demeni bekliyorum")
         else:
             self._durum("hazir", "Hazır")
 
@@ -174,164 +181,178 @@ class SesYoneticisi:
             t.join()
         for ad, e in hatalar:
             self.on_hata(f"{ad} yüklenemedi: {self._hata_metni(e)}")
-        if self.giris_hazir or self.cikis_hazir:
-            self.on_hazir()
+        self.on_hazir()
 
     # ============================================================
     # Dinleme
     # ============================================================
     def dinle(self) -> bool:
-        """Mikrofon düğmesi: tek bir cümle dinler (sessizlikte otomatik biter)."""
-        if not self.giris_hazir:
-            self.on_bilgi("Konuşma tanıma hazır değil.")
-            return False
+        """F9: uyandırma gerektirmeden tek komut; sürekli oturumu değiştirmez."""
+        return self._dinleme_baslat(surekli=False)
+
+    def asistan_ayarla(self, acik: bool) -> bool:
+        if not acik:
+            self.dinlemeyi_iptal()
+            return True
+        return self._dinleme_baslat(surekli=True)
+
+    def _dinleme_baslat(self, surekli):
         with self._kilit:
-            if self.dinliyor_mu():
+            if not self.giris_hazir:
+                self.on_bilgi("Konuşma tanıma hazır değil.")
                 return False
-            self._iptal.clear()
-            self._dinleme_thread = threading.Thread(target=self._dinleme_dongusu, args=(True,), daemon=True)
+            if self.dinliyor_mu():
+                self.on_bilgi("Dinleme hâlâ açık veya kapanıyor. Kapanınca yeniden açabilirsin.")
+                return False
+            self._nesil += 1
+            self._teslimler.clear()
+            self._kapi.sifirla()
+            self._uyandirma_onayi = False
+            self._iptal = threading.Event()  # Eski iş parçacığı bu olayı asla yeniden kullanmaz.
+            self._sesli_asistan = surekli
+            nesil, iptal = self._nesil, self._iptal
+            self._dinleme_thread = threading.Thread(
+                target=self._dinleme_dongusu, args=(not surekli, nesil, iptal), daemon=True)
             self._dinleme_thread.start()
+        self.on_asistan(surekli)
         return True
 
     def dinlemeyi_iptal(self):
-        self._iptal.set()
-
-    def eller_serbest_ayarla(self, acik: bool) -> bool:
-        if acik:
-            return self._surekli_baslat(False)
-        self._eller_serbest = False
-        self._uyandirma = False
-        self._iptal.set()
-        return True
-
-    def uyandirma_ayarla(self, acik: bool) -> bool:
-        """'Hey MFY' modu: sürekli dinler, yalnızca 'Hey MFY' dediğinde komutu alır."""
-        if acik:
-            return self._surekli_baslat(True)
-        if self._uyandirma:
-            self._eller_serbest = False
-            self._uyandirma = False
-            self._iptal.set()
-        return True
-
-    def _surekli_baslat(self, uyandirma: bool) -> bool:
-        if not self.giris_hazir:
-            return False
-        if self.dinliyor_mu() and not self._eller_serbest:        # tek seferlik dinleme sürüyorsa önce onu bitir
-            self._iptal.set()
-            t = self._dinleme_thread
-            if t:
-                t.join(timeout=1.0)
         with self._kilit:
-            self._uyandirma = uyandirma
-            self._komut_bitis = 0.0
-            self._eller_serbest = True
-            if not self.dinliyor_mu():
-                self._iptal.clear()
-                self._dinleme_thread = threading.Thread(target=self._dinleme_dongusu, args=(False,), daemon=True)
-                self._dinleme_thread.start()
-        return True
-
-    def _dinleme_dongusu(self, tek: bool):
-        try:
-            self.giris.mikrofon = self.mikrofon
-            self.giris.mikrofonu_ac()
-            while not self._iptal.is_set():
-                if not tek and not self._eller_serbest:
-                    break
-                self._durum("dinliyor", self._bekleme_metni(tek))
-                ses = self.giris.konusma_bekle(
-                    self._iptal, engel_fn=(None if tek else self._engel),
-                    soz_kesme_cb=self._soz_kesildi, ilk_zaman_asimi=(8.0 if tek else None))
-                if ses is None:
-                    if tek:
-                        if not self._iptal.is_set():
-                            self.on_bilgi("Seni duyamadım, tekrar dener misin?")
-                        break
-                    continue
-                if not tek and self._uyandirma:
-                    self._uyandirma_isle(ses)
-                    continue
-                self._durum("cozumluyor", "Yazıya çeviriyor…")
-                metin, guven, _gecen = self.giris.cozumle(ses)
-                self._metin_isle(metin, guven, len(ses) / 16000.0, tek)
-                if tek:
-                    break
-        except Exception as e:
-            self.on_hata(f"Mikrofon/konuşma tanıma hatası: {self._hata_metni(e)}")
-            if self._eller_serbest:
-                self._eller_serbest = False
-                self.on_eller_serbest(False)
-        finally:
+            self._nesil += 1
+            self._iptal.set()
+            self._sesli_asistan = False
+            self._teslimler.clear()
+            self._kapi.sifirla()
+        # STT sürse bile mikrofon ve kuyruk kapatılır; geç sonuçlar nesil denetiminde elenir.
+        if self.giris is not None:
             try:
                 self.giris.mikrofonu_kapat()
             except Exception:
                 pass
-            self._son_durum = None
+        self.on_asistan(False)
+        self._durum("hazir", "Mikrofon kapalı")
+
+    def komut_penceresi_ac(self):
+        with self._kilit:
+            if not self._sesli_asistan or self._iptal.is_set() or self._yanit_aktif:
+                return False
+            self.sustur()
+            self._kapi.son = time.monotonic() + self._kapi.bekleme_sn
+            self._bosta_durumu()
+            return True
+
+    def komut_gecerli(self, kimlik):
+        with self._kilit:
+            return (kimlik in self._teslimler and self._teslimler[kimlik] == self._nesil
+                    and not self._iptal.is_set())
+
+    def komut_tamamlandi(self, kimlik):
+        with self._kilit:
+            self._teslimler.pop(kimlik, None)
+
+    def _ilet(self, metin):
+        with self._kilit:
+            if self._iptal.is_set():
+                return
+            kimlik = uuid.uuid4().hex
+            self._teslimler[kimlik] = self._nesil
+        if self.on_komut:
+            self.on_komut(metin, kimlik)
+        else:
+            try:
+                self.on_metin(metin)
+            finally:
+                self.komut_tamamlandi(kimlik)
+
+    def _dinleme_dongusu(self, tek, nesil, iptal):
+        try:
+            with self._kilit:
+                if iptal.is_set():
+                    return
+                self.giris.mikrofon = self.mikrofon
+                self.giris.mikrofonu_ac()
+            while not iptal.is_set():
+                self._bosta_durumu()
+                izin = [False]
+                yalniz_dur = [False]
+                self._kesme_yakalandi = False
+
+                def basladi():
+                    # Süreyi STT bittiğinde değil, kullanıcı konuşmaya başladığında kontrol et.
+                    izin[0] = self._kapi.komut_bekliyor
+                    yalniz_dur[0] = self._yanit_aktif or ((self.konusuyor or self._kesme_yakalandi) and not izin[0])
+                    if not iptal.is_set():
+                        self._durum("dinliyor", "Ses alınıyor…")
+
+                ses = self.giris.konusma_bekle(
+                    iptal, engel_fn=self._engel, soz_kesme_cb=self._soz_kesildi,
+                    ilk_zaman_asimi=8.0 if tek else 1.0, on_basladi=basladi)
+                if iptal.is_set():
+                    break
+                if ses is None:
+                    if tek:
+                        self.on_bilgi("Konuşma algılanmadı. F9 ile tekrar deneyebilirsin.")
+                        break
+                    continue
+                self._durum("cozumluyor", "Konuşma çözümleniyor…")
+                metin, guven, _ = self.giris.cozumle(ses)
+                with self._kilit:
+                    if iptal.is_set() or nesil != self._nesil:
+                        break
+                    self._metin_isle(metin, guven, len(ses) / 16000.0, tek, izin[0], yalniz_dur[0])
+                if tek:
+                    break
+        except Exception as e:
+            if not iptal.is_set():
+                self.on_hata(f"Sesli asistan durdu: {self._hata_metni(e)}")
+        finally:
+            with self._kilit:
+                try:
+                    self.giris.mikrofonu_kapat()
+                except Exception:
+                    pass
+                finally:
+                    self._dinleme_thread = None
+                    self._sesli_asistan = False
+                    self._kapi.sifirla()
+            self.on_asistan(False)
             self._bosta_durumu()
 
-    def _bekleme_metni(self, tek: bool) -> str:
-        if tek or not self._uyandirma:
-            return "Dinliyor…"
-        return "Dinliyorum…" if time.time() < self._komut_bitis else "“Hey MFY” bekliyor…"
-
-    def _uyandirma_isle(self, ses):
-        """Hey MFY modunda bir konuşma yakalandı: seslenme mi, değil mi? Değilse sessizce yok say."""
-        sure = len(ses) / 16000.0
-        bekleniyor = time.time() < self._komut_bitis
-        if not bekleniyor and sure > UYANDIRMA_MAKS_SN:
-            return                                    # uzun konuşma asistana seslenmiyor
-        self._durum("cozumluyor", "Yazıya çeviriyor…")
-        metin, guven, _gecen = self.giris.cozumle(ses)
-        if not metin:
+    def _metin_isle(self, metin, guven, sure, tek, komut_izni=False, yalniz_dur=False):
+        if self._iptal.is_set():
             return
-        if bekleniyor:                                # "Hey MFY" denmişti, bu cümle komut
-            self._komut_bitis = 0.0
-            self._metin_isle(metin, guven, sure, True)
+        if self._yanit_aktif or self.konusuyor or yalniz_dur:
+            if KS.sade(metin).strip(" .!?,") in {"dur", "durdur", "iptal", "vazgec"} and guven >= GUVEN_ESIGI:
+                self._ilet("dur")
             return
-        bulundu, komut = KS.uyandirma_ayikla(metin, esik_hey=_ayar("SES_UYANDIRMA_ESIK", 0.67))
-        if not bulundu or guven < UYANDIRMA_GUVEN:
-            return                                    # seslenilmedi: yok say (hiçbir şey saklanmaz)
-        if len(re.findall(r"\w", komut)) >= 3:       # "Hey MFY, sesi kıs": komut aynı cümlede
-            self._metin_isle(komut, guven, sure, True)
-        else:                                         # sadece "Hey MFY": komut için kulak ver
-            self._komut_bitis = time.time() + KOMUT_BEKLEME_SN
+        if self._teslimler:
+            return
+        eylem, komut = self._kapi.isle(metin, guven, tek, komut_izni)
+        if eylem == "komut":
+            self._ilet(komut)
+        elif eylem == "uyandi":
+            olcumler.kaydet("uyandirma")
+            self._durum("dinliyor", "Seni duydum · komutunu söyle")
+            self.on_bilgi("MFY seni duydu. Komutunu söyle (10 saniye).")
             if self.cikis_hazir:
+                self._uyandirma_onayi = True
                 self.cikis.dolgu_cal("uyandirma")
-            else:
-                self.on_bilgi("Dinliyorum…")
-
-    def _metin_isle(self, metin: str, guven: float, sure: float, tek: bool):
-        if not metin:
-            if tek:
-                self.on_bilgi("Bir şey anlayamadım.")
-            return
-        if guven < GUVEN_ESIGI and (tek or sure > 0.8):
-            # Emin değilse tahminle işlem yapma: tekrar iste.
-            # (Eller serbest modunda çok kısa sesler gürültü olabilir; onlar için sormayız.)
-            if self.cikis_hazir:
-                self.cikis.dolgu_cal("anlamadim")
-            else:
-                self.on_bilgi(f"Tam duyamadım: “{metin}”")
-            return
-        with self._kilit:
-            self._gonderim_son = time.time() + 3.0     # arayüz mesajı gönderene kadar yeni konuşma alma
-        self.on_metin(metin)
+        elif eylem == "anlasilmadi":
+            self.on_bilgi("Net anlayamadım; komut gönderilmedi. Tekrar söyle.")
 
     def _engel(self):
-        """Dinleme döngüsüne: gelen sesi şimdi yok say mı, sıkı mı dinle, normal mi?"""
-        simdi = time.time()
-        if self._yanit_aktif or simdi < self._gonderim_son:
-            return "engel"
+        # STT kuyruğu birikmez; hoparlör çalarken ses örnekleri atılır.
         if self.konusuyor:
-            return "soz_kesme" if self.kulaklik else "engel"      # hoparlörde yankı koruması
-        if simdi < self._engel_bitis:
+            return "soz_kesme" if self.kulaklik else "engel"
+        if time.monotonic() < self._engel_bitis or self._teslimler:
             return "engel"
         return None
 
     def _soz_kesildi(self):
         """Kulaklık modunda asistan konuşurken kullanıcı araya girdi."""
         with self._kilit:
+            self._kesme_yakalandi = True
             self._susturuldu = True
             self._engel_bitis = 0.0
         if self.cikis_hazir:
@@ -344,7 +365,10 @@ class SesYoneticisi:
         self._durum("konusuyor", "Konuşuyor…")
 
     def _tts_bitti(self):
-        self._engel_bitis = time.time() + (0.25 if self.kulaklik else 0.7)
+        self._engel_bitis = time.monotonic() + (0.25 if self.kulaklik else 0.7)
+        if self._uyandirma_onayi and self._sesli_asistan and not self._iptal.is_set():
+            self._kapi.son = self._engel_bitis + self._kapi.bekleme_sn
+        self._uyandirma_onayi = False
         self._bosta_durumu()
 
     # ============================================================
@@ -357,8 +381,9 @@ class SesYoneticisi:
         eylem=False : sohbet -> cevap üretilirken cümle cümle okunur (daha hızlı hissettirir)
         """
         with self._kilit:
+            self._kapi.sifirla()
+            self._uyandirma_onayi = False
             self._yanit_aktif = True
-            self._gonderim_son = 0.0
             self._sesli_cevap = bool(sesli_cevap and self.cikis_hazir)
             self._akis_modu = self._sesli_cevap and not eylem
             self._susturuldu = False
@@ -407,7 +432,6 @@ class SesYoneticisi:
             sesli = self._sesli_cevap and not self._susturuldu
         if sesli:
             self.cikis.durdur()
-            self.cikis.dolgu_cal("hata")
         self._bosta_durumu()
 
     def _cumle_konus(self, cumle: str):
@@ -468,9 +492,7 @@ class SesYoneticisi:
             self.kulaklik = kulaklik
 
     def kapat(self):
-        self._eller_serbest = False
-        self._uyandirma = False
-        self._iptal.set()
+        self.dinlemeyi_iptal()
         try:
             if self.giris is not None:
                 self.giris.kapat()

@@ -40,6 +40,7 @@ from langchain.tools import tool
 from langchain_core.messages import HumanMessage, SystemMessage
 
 import config
+import gorev
 import izinler
 from izinler import sade
 
@@ -172,7 +173,8 @@ def _vizyon_llm():
             from llm_factory import llm_olustur
             _vizyon_llm_nesnesi = llm_olustur(_ayar("VIZYON_SAGLAYICI", "") or None,
                                               _ayar("VIZYON_MODEL", "") or None,
-                                              sicaklik=0)      # koordinat bulmada rastgelelik istemeyiz
+                                              )
+            _vizyon_llm_nesnesi.temperature = 0
         return _vizyon_llm_nesnesi
 
 
@@ -195,12 +197,12 @@ def _bulut_onayi():
 
 def _yakala(pencere: str = ""):
     """Döner: (PIL görüntü | None, hata | None). Birincil ekranı, gerçek piksel boyutunda alır."""
-    hata = _pencereyi_hazirla(pencere)
-    if hata:
-        return None, hata
     ret = _bulut_onayi()
     if ret:
         return None, ret
+    hata = _pencereyi_hazirla(pencere)
+    if hata:
+        return None, hata
     try:
         from PIL import ImageGrab
     except ImportError:
@@ -457,6 +459,7 @@ def _riskli_mi(*metinler) -> bool:
 def _acil_mi():
     """Acil durdurma (fare sol üst köşede) var mı? Döner: mesaj | None"""
     global _acil_durdu
+    gorev.kontrol()
     if _acil_durdu:
         return _ACIL_MESAJI
     try:
@@ -465,6 +468,9 @@ def _acil_mi():
         return None
     if x <= 1 and y <= 1:
         _acil_durdu = True
+        if gorev.aktif():
+            gorev.aktif().iptal.set()
+            gorev.kontrol()
         return _ACIL_MESAJI
     return None
 
@@ -496,9 +502,14 @@ def _hedef_kontrol(x: int, y: int):
     return None
 
 
+def _fare_hedefi(*noktalar):
+    return tuple(win32gui.WindowFromPoint(n) for n in noktalar)
+
+
 def _fare_git(x: int, y: int, adim: int = 8):
     bx, by = win32api.GetCursorPos()
     for i in range(1, adim + 1):
+        gorev.kontrol()
         win32api.SetCursorPos((int(bx + (x - bx) * i / adim), int(by + (y - by) * i / adim)))
         time.sleep(0.008)
 
@@ -519,6 +530,7 @@ def _tikla_calistir(x, y, aciklama: str, dugme: str = "sol", cift: bool = False,
         return hata
     aciklama = (aciklama or "").strip() or "(açıklama verilmedi)"
     riskli = _riskli_mi(aciklama, ek_metin)
+    hedef = _fare_hedefi((x, y))
     if not izinler.onay_iste(f"Fare ile tıklanacak: {aciklama}",
                              f"Konum: ({x}, {y}) · {'çift tıklama' if cift else 'tek tıklama'} · {ad} düğme"
                              + ("\nBu öğe geri alınamaz bir işlem olabilir." if riskli else ""),
@@ -528,10 +540,15 @@ def _tikla_calistir(x, y, aciklama: str, dugme: str = "sol", cift: bool = False,
     print(f"🖱️ Tıklama: ({x}, {y}) {ad}{' çift' if cift else ''} → {aciklama}")
     _fare_git(x, y)
     for _ in range(2 if cift else 1):
+        gorev.kontrol()
+        if not all(hedef) or hedef != _fare_hedefi((x, y)) or win32api.GetCursorPos() != (x, y):
+            return "Hedef değişti. İşlem durduruldu, ekranı yeniden incele."
         win32api.mouse_event(asagi, 0, 0, 0, 0)
-        time.sleep(0.03)
-        win32api.mouse_event(yukari, 0, 0, 0, 0)
-        time.sleep(0.06)
+        try:
+            gorev.bekle(0.03)
+        finally:
+            win32api.mouse_event(yukari, 0, 0, 0, 0)
+        gorev.bekle(0.06)
     time.sleep(0.3)
     return f"Tıklandı ({ad}{', çift' if cift else ''}): {aciklama} → ({x}, {y}). Sonucu ekrani_incele ile doğrula."
 
@@ -607,11 +624,14 @@ def fare_surukle(x1: int, y1: int, x2: int, y2: int, aciklama: str) -> str:
         if hata:
             return hata
     aciklama = (aciklama or "").strip() or "(açıklama verilmedi)"
+    hedef = _fare_hedefi((x1, y1), (x2, y2))
     if not izinler.onay_iste(f"Fare ile sürüklenecek: {aciklama}", f"({x1}, {y1}) → ({x2}, {y2})",
                              seviye=3 if _riskli_mi(aciklama) else 2):
         return izinler.RED_MESAJI
     print(f"🖱️ Sürükleme: ({x1}, {y1}) → ({x2}, {y2}) {aciklama}")
     _fare_git(x1, y1)
+    if not all(hedef) or hedef != _fare_hedefi((x1, y1), (x2, y2)) or win32api.GetCursorPos() != (x1, y1):
+        return "Sürükleme hedefi değişti, işlem durduruldu."
     win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
     try:
         time.sleep(0.1)
@@ -646,7 +666,7 @@ def bekle(saniye: float = 1.0) -> str:
         saniye = max(0.1, min(float(saniye), 10.0))
     except (TypeError, ValueError):
         saniye = 1.0
-    time.sleep(saniye)
+    gorev.bekle(saniye)
     return f"{saniye:g} saniye beklendi."
 
 

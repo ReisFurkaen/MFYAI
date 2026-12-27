@@ -11,8 +11,8 @@ langchain==1.4.6
 langchain-core==1.6.11
 langchain-classic==1.0.8
 langchain-community==0.4.2
-langchain-experimental==0.4.2
 langchain-openai==1.7.2
+openai==3.35.1
 langchain-google-genai==4.4.2
 langchain-chroma==1.1.0
 langchain-huggingface==1.2.3
@@ -37,3 +37,7 @@ youtube-search==2.2.0
 
 # Optional voice feature: pip install -r requirements-voice.txt
 # Optional Anthropic provider: pip install langchain-anthropic
+
+# Offline webcam gesture control
+mediapipe==1.3.0
+opencv-contrib-python==5.1.0.95

@@ -33,6 +33,10 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 # MODEL AYARLARI
 SICAKLIK = 0.3
+MODEL_ZAMAN_ASIMI = 45  # saniye; ağ çağrılarında bekleme sınırı
+MODEL_BAGLAM_TOKEN = 8192  # etkin bağlam için ihtiyatlı tavan; modelin teorik azamisi değil
+MODEL_CEVAP_TOKEN = 1024   # yerel model cevabı için ayrılan ve API'ye iletilen üst sınır
+OLCUM_ETKIN = True  # yalnızca yerel süre/sayaç; mesaj, ses ve ekran içeriği kaydedilmez
 
 # ------------------------------------------------------------
 # YOLLAR
@@ -72,7 +76,6 @@ SES_SESSIZLIK_MS = 700  # cümle ortasında kesiliyorsan 900 yap
 SES_TTS_HIZ = 1.0
 
 SES_STT_HESAP = "int8"      # cpu için "int8" (GPU kullanımında otomatik int8_float16)
-SES_UYANDIRMA_ESIK = 0.67   # "Hey MFY" benzerlik eşiği (tetiklenmiyorsa 0.6 dene)
 
 # ------------------------------------------------------------
 # EKRAN GÖRME / PC AJANI
@@ -86,4 +89,6 @@ VIZYON_DOGRULA = True         # bulunan konumu yakından kırpıp tekrar kontrol
 VIZYON_IZGARA = False         # zayıf modellerde koordinat doğruluğu için görüntüye ızgara çizer
 AJAN_MAKS_ADIM = 30           # ekran/fare görevlerinde modelin en fazla kaç araç çağrısı yapabileceği
 AJAN_MAKS_EYLEM = 60          # bir istekte en fazla fare eylemi sayısı
+AJAN_DONGU_ADIM = 60         # native ajan yürütücüsünün model çağrısı bütçesi
+AJAN_DONGU_SURE = 600        # yeni model/araç çağrısı başlatma süresi (saniye)
 VIZYON_DEBUG = False         # True: öğe bulma cevaplarını yazdırır, tahmini işaretli görüntüyü calisma_alani/ekran_debug/ içine kaydeder

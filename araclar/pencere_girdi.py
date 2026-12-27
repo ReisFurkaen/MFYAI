@@ -307,22 +307,31 @@ def yaz(metin: str, pencere: str = "", enter_bas: bool = False) -> str:
     hata, baslik = _hedef_hazirla(pencere)
     if hata:
         return hata
-    if _islem_adi(win32gui.GetForegroundWindow()).lower() in _TERMINAL_ISLEMLERI:
+    hedef = win32gui.GetForegroundWindow()
+    if not hedef or win32gui.GetWindowText(hedef).strip() != baslik.strip():
+        return "Hata: Yazma hedefi değişti."
+    if _islem_adi(hedef).lower() in _TERMINAL_ISLEMLERI:
         if not izinler.onay_iste("Bir komut satırı (terminal) penceresine metin yazılacak, komut olarak çalışabilir:",
                                  metin[:500], seviye=3):
             return izinler.RED_MESAJI
+    if win32gui.GetForegroundWindow() != hedef:
+        return "Hata: Onay sırasında pencere değişti."
     eski = _pano_oku()
     if not _pano_yaz(metin):
         return "Hata: Panoya erişilemedi, metin yazılamadı."
     try:
+        if win32gui.GetForegroundWindow() != hedef or _pano_oku() != metin:
+            return "Hata: Pencere veya pano değişti, yapıştırma iptal edildi."
         _tus_gonder([0x11], ord("V"))
         time.sleep(0.2)
         if enter_bas:
+            if win32gui.GetForegroundWindow() != hedef:
+                return "Hata: Odak değişti, Enter gönderilmedi."
             _tus_gonder([], 0x0D)
             time.sleep(0.1)
     finally:
         time.sleep(0.15)
-        if eski is not None:
+        if eski is not None and _pano_oku() == metin:
             _pano_yaz(eski)     # kullanıcının panosunu geri koy
     return f"'{baslik}' penceresine yazıldı ({len(metin)} karakter){' ve Enter basıldı' if enter_bas else ''}."
 
